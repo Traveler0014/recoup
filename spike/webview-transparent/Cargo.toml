@@ -1,0 +1,24 @@
+[package]
+name = "recoup-spike-webview"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+
+# 版本全部对齐本机 ~/.cargo/registry 已缓存的版本，保证 `cargo xwin build --offline` 可复现。
+[build-dependencies]
+tauri-build = { version = "=2.6.3", features = [] }
+
+[dependencies]
+tauri = { version = "=2.11.5", features = [] }
+serde_json = "1"
+windows = { version = "=0.61.3", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[profile.dev]
+debug = false

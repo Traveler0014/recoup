@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/app"]
+# 默认只构建/测试 core：app 是 Windows-only（GUI + Win32），在 Linux CI 上不该被拉进来
+default-members = ["crates/core"]
+# spike 是一次性工具，不属于产品 workspace
+# （它有独立的 Cargo.toml 与 target，且会污染 workspace 的依赖解析）
+exclude = ["spike/webview-transparent"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "=0.35.0", features = ["bundled"] }
+toml_edit = "0.22"

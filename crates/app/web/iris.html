@@ -1,0 +1,127 @@
+<!doctype html>
+<!--
+  iris.html —— **常驻的眨眼层**。透明、可见、alpha=0：平时什么都不画。
+
+  为什么常驻可见而不是"休息时才建窗"：实测 WebView2 首帧要 554~982ms，
+  休息开始才建窗 = 眨眼要等一秒（读起来像卡死）。常驻 + 常跑 rAF 之后，
+  "眨眼延迟"只剩一帧（~16ms），与 WebView2 启动无关。
+
+  契约（核心侧纯函数见 core::theme）：
+  - 平时不绘制（稳态开销应该接近 0）；
+  - 收到 `window.iris.blink(ms)` → 收拢（进光量耦合）→ 谷底 → 舒张；
+  - **首个暗像素出现的时刻**写进 location.hash（`dark:<epoch ms>`），宿主据此测延迟；
+  - 演完写 `done`。谷底延长由宿主决定（这里只负责一直保持全黑）。
+-->
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>recoup-iris</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <script>
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+    function resize() { canvas.width = innerWidth; canvas.height = innerHeight; }
+    resize();
+    addEventListener("resize", resize);
+
+    // 包络（收拢/舒张）与进光量耦合的公式见 docs/design.md §6；纯函数、可单测
+    // 故障注入：`?fault=stall` = 画出第一帧暗场之后**不再上报进度**。
+    // 页面还活着、画布还黑，只有宿主的看门狗能解除黑屏——这才是能验证兜底的注入。
+    const FAULT_STALL = new URLSearchParams(location.search).get("fault") === "stall";
+    const FEATHER = 0.18;
+    const easeIn = (t) => t * t * t;
+    const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+    const dark = (a) => `rgba(0,0,0,${a})`;
+
+    let job = null;          // { t0, close, trough, open, reported }
+    let holding = false;     // 谷底延长：宿主叫停之前一直全黑
+
+    window.iris = {
+      blink: (closeMs, troughMs, openMs, token) => {
+        job = {
+          t0: performance.now(),
+          close: closeMs,
+          trough: troughMs,
+          open: openMs,
+          reported: false,
+          // 用 token 区分轮次：否则下一轮会读到上一轮残留的 `dark:OLD`，
+          // 算出负延迟（实测踩过：p50 = -260ms）。
+          token: String(token),
+        };
+        holding = false;
+        location.hash = "idle:" + token;
+      },
+      hold: () => { holding = true; },
+      open: () => { holding = false; if (job) job.t0 = performance.now() - (job.close + job.trough); },
+      reset: () => { job = null; holding = false; ctx.clearRect(0, 0, canvas.width, canvas.height); }
+    };
+
+    // 返回 true 表示这次眨眼演完了。
+    // 注意：不能拿 light≈1 当"演完"——收拢起点 light 就是 1，会在第一帧把动画取消掉
+    // （实测踩过：10 次采样全是 0，因为 "dark:" 被紧接着的 "done" 覆盖）。
+    function paint(t) {
+      const W = canvas.width, H = canvas.height;
+      ctx.clearRect(0, 0, W, H);
+      const cx = W / 2, cy = H / 2;
+      const rMax = Math.max(Math.hypot(cx, cy), Math.hypot(W - cx, cy), Math.hypot(cx, H - cy), Math.hypot(W - cx, H - cy));
+      const feather = FEATHER * Math.min(W, H);
+      const span = rMax + feather;
+      let r;
+      if (t < job.close) {
+        r = span * (1 - easeIn(t / job.close));
+      } else if (holding || t < job.close + job.trough) {
+        r = 0;
+      } else {
+        const k = (t - job.close - job.trough) / job.open;
+        if (k >= 1) return true;
+        r = span * easeOut(k);
+      }
+      const light = Math.pow(r / span, 2);
+      if (light < 0.999) { ctx.fillStyle = dark(1 - light); ctx.fillRect(0, 0, W, H); }
+      const inner = Math.max(r - feather, 0);
+      if (r > inner + 1) {
+        const g = ctx.createRadialGradient(cx, cy, inner, cx, cy, r);
+        g.addColorStop(0, dark(0));
+        g.addColorStop(1, dark(1));
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+      }
+      return false;
+    }
+
+    // 只在眨眼**期间**跑 rAF：常驻 60fps 空转实测要 ~7% 的一个核，
+    // 而宿主推指令用的是 eval（直接调用 window.iris.blink），根本不需要常驻循环。
+    function loop() {
+      if (job) {
+        const t = performance.now() - job.t0; // 毫秒
+        const finished = paint(t);
+        // 首个绘制帧出现时上报（宿主据此算"得到指令 → 出画"的延迟）
+        if (!job.reported) {
+          job.reported = true;
+          if (!FAULT_STALL) {
+            location.hash = "dark:" + job.token + ":" + Date.now();
+          }
+        }
+        if (finished) {
+          const wasHolding = holding;
+          const token = job.token;
+          job = null;
+          holding = false;
+          if (!wasHolding) location.hash = "done:" + token;
+          return; // 演完就停：下一次 blink 会重新拉起循环
+        }
+        requestAnimationFrame(loop);
+      }
+    }
+    const start = window.iris.blink;
+    window.iris.blink = (...a) => { start(...a); requestAnimationFrame(loop); };
+    requestAnimationFrame(() => requestAnimationFrame(() => { location.hash = "ready"; }));
+  </script>
+</body>
+</html>

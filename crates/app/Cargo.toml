@@ -1,0 +1,42 @@
+[package]
+name = "recoup-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "喘息 / Recoup 的 Windows shell：信号采集、CLI、窗口与托盘。"
+default-run = "recoup"
+build = "build.rs"
+
+[[bin]]
+name = "recoup"
+path = "src/main.rs"
+
+[dependencies]
+recoup-core = { path = "../core" }
+serde_json.workspace = true
+
+# tauri-build 是 host 侧依赖（交叉编译时也在 host 上跑），所以放普通 build-dependencies；
+# 真正的 tauri 运行时只在 Windows 目标下引入——这样 Linux 上的 core/app 测试不需要
+# webkit2gtk，CI 依然能跑。
+[build-dependencies]
+tauri-build = { version = "=2.6.3", features = [] }
+
+[target.'cfg(windows)'.dependencies]
+tauri = { version = "=2.11.5", features = ["tray-icon"] }
+windows = { version = "=0.61.3", features = [
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Registry",
+    "Win32_System_Power",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_HiDpi",
+    "Win32_Graphics_Gdi",
+] }

@@ -1,0 +1,13 @@
+[package]
+name = "recoup-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "喘息 / Recoup 的核心：账本、策略、验证、存储。无任何 UI/窗口依赖。"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+toml_edit.workspace = true

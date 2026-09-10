@@ -1,0 +1,44 @@
+<!doctype html>
+<!--
+  base.html —— spike 的「假桌面」垫底层。
+  四个纯色象限：TL #ff0000 / TR #0000ff / BL #ffff00 / BR #ffffff（刻意避开覆盖层的绿）。
+  被透明 overlay 盖住后，采样点颜色可反推 overlay 的 alpha 是否真的混合了底下的窗口。
+  回传通道用 location.hash（Tauri 不把 document.title 同步到窗口标题）：点击计数 → #clicked=N。
+-->
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>loaded</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+    body { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+    div { width: 100%; height: 100%; }
+    #tl { background: #ff0000; }
+    #tr { background: #0000ff; }
+    #bl { background: #ffff00; }
+    #br { background: #ffffff; }
+  </style>
+</head>
+<body>
+  <div id="tl"></div>
+  <div id="tr"></div>
+  <div id="bl"></div>
+  <div id="br"></div>
+  <script>
+    // 页面 → 宿主的回传通道：location.hash。
+    // 为什么不用 document.title：Tauri 不会把 document.title 同步到窗口标题（实测恒定），
+    // 而读 URL 片段不需要 IPC 权限与 capability 文件。
+    let clicks = 0;
+    // 捕获阶段计数：只要有任何真实鼠标按下落在本窗口，就会 +1。
+    // click-through 生效时，点击会穿透到本窗口 → hash 变成 #clicked=1。
+    document.addEventListener('mousedown', () => {
+      clicks += 1;
+      location.hash = 'clicked=' + clicks;
+    }, true);
+    // 首帧已绘制
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!location.hash.startsWith('#clicked=')) location.hash = 'loaded';
+    }));
+  </script>
+</body>
+</html>

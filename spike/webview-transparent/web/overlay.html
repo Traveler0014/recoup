@@ -1,0 +1,80 @@
+<!doctype html>
+<!--
+  overlay.html —— spike 的透明覆盖层内容。?case=veil|disc|anim
+  关键：html/body 必须显式 background:transparent，否则 Chromium 默认白底会把
+  「WebView2 透明背景」这件事测成假的（白底恒不透明）。
+  disc：中心实心圆（半径 180），其余完全透明 —— 同时测「逐像素 alpha」与「click-through」。
+  veil：整屏 rgba(255,0,255,0.5) —— 测半透明 alpha 是否与桌面正确混合。
+  anim：整屏颜色每 1s 在绿/蓝之间切换 —— 测「分层窗口上的 WebView2 是否持续重绘」。
+-->
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>ready</title>
+  <style>
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden;
+      background: transparent;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const mode = params.get('case') || 'veil';
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    resize();
+    addEventListener('resize', resize);
+
+    function drawStatic() {
+      const W = canvas.width, H = canvas.height;
+      ctx.clearRect(0, 0, W, H);
+      if (mode === 'veil') {
+        ctx.fillStyle = 'rgba(255,0,255,0.5)';
+        ctx.fillRect(0, 0, W, H);
+      } else if (mode === 'ring') {
+        // 不透明黑环：配合 SetWindowRgn 的「挖洞」验证——洞内的桌面要透出来，
+        // 洞外必须是纯黑。透明窗口做不到的「硬边实心覆盖」，这条退路能做。
+        ctx.fillStyle = 'rgba(0,0,0,1)';
+        ctx.fillRect(0, 0, W, H);
+      } else if (mode === 'disc') {
+        ctx.fillStyle = 'rgba(0,255,0,1)';
+        ctx.beginPath();
+        ctx.arc(W / 2, H / 2, 180, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    let start = performance.now();
+    function drawAnim(now) {
+      const W = canvas.width, H = canvas.height;
+      // 连续渐变（1s 周期）而不是二值切换：任意两次采样都会不同，
+      // 这样「300ms 后画面变了」就等价于「分层窗口上的 WebView2 在持续重绘」。
+      const f = ((now - start) % 1000) / 1000;
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = `rgba(0,${Math.round(255 * (1 - f))},${Math.round(255 * f)},0.5)`;
+      ctx.fillRect(0, 0, W, H);
+      requestAnimationFrame(drawAnim);
+    }
+
+    if (mode === 'anim') {
+      requestAnimationFrame(drawAnim);
+    } else {
+      drawStatic();
+    }
+
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      location.hash = 'ready';
+    }));
+  </script>
+</body>
+</html>

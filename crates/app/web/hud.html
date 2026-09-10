@@ -1,0 +1,98 @@
+<!doctype html>
+<!--
+  hud.html —— 覆盖层/HUD。透明背景 + 极简：**亮度预算**要求它是屏幕上最暗的东西，
+  所以只有暗字与一条 1px 细线，不出现卡片、边框、大色块（BRIEF §5）。
+  宿主通过 window.recoup(state) 推状态（不用 IPC，因此不需要 capability 文件）。
+
+  state = {
+    phase: "idle"|"pre_announce"|"enter"|"rest"|"exit",
+    tier: "micro"|"short"|"long"|null,
+    credit_s: 12, required_s: 30,     // ← 裁定标准可见化（已获得 / 需要）
+    away_s: 0, idle_s: 0, paused: false, pause_reason: null,
+    debt_s: 0, unrested_s: 0,
+    suppressed: null, hud_fields: ["credit","away","water"],
+    water: 0, water_goal: 8
+  }
+-->
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>recoup</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+    :root { --ink: #6b6b6b; --dim: #3a3a3a; --warm: #c45c26; }
+    #hud {
+      position: fixed; right: 18px; bottom: 14px;
+      font: 12px/1.5 "Maple Mono CN", ui-monospace, monospace;
+      color: var(--ink); font-variant-numeric: tabular-nums;
+      text-align: right; user-select: none;
+    }
+    #line { width: 120px; height: 1px; background: #ffffff14; margin: 6px 0 6px auto; }
+    .k { color: var(--dim); }
+    .v { color: var(--ink); }
+    #credit { color: var(--warm); }
+    #paused { color: var(--warm); }
+    /* 覆盖层：休息时才出现的暗场。纯黑系（亮度预算），只留极暗的字 */
+    #veil {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.94);
+      display: none; color: #4a4a4a;
+      font: 13px/1.9 "Maple Mono CN", ui-monospace, monospace; font-variant-numeric: tabular-nums;
+    }
+    #veil.on { display: block; }
+    #veil .inner { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); text-align: center; }
+    body[data-role="veil"] #hud { display: none; }
+    body[data-role="hud"] #veil { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="veil"><div class="inner" id="veiltext"></div></div>
+  <div id="hud">
+    <div id="phase"></div>
+    <div id="line"></div>
+    <div id="fields"></div>
+  </div>
+  <script>
+    let last = null;
+    function fmt(s) {
+      if (s == null) return "—";
+      const m = Math.floor(s / 60), r = Math.floor(s % 60);
+      return m > 0 ? `${m}m${String(r).padStart(2, "0")}s` : `${r}s`;
+    }
+    const role = new URLSearchParams(location.search).get("role") || "hud";
+    document.body.dataset.role = role;
+    window.recoup = (s) => {
+      last = s;
+      const veil = document.getElementById("veil");
+      const active = s.phase !== "idle";
+      veil.classList.toggle("on", active);
+      if (active) {
+        const need = s.required_s ? ` / ${fmt(s.required_s)}` : "";
+        document.getElementById("veiltext").innerHTML =
+          `<span class="k">已获得休息</span> <span id="credit">${fmt(s.credit_s)}</span>${need}` +
+          (s.away_s ? `<br><span class="k">其中离席</span> ${fmt(s.away_s)}` : "") +
+          (s.paused ? `<br><span id="paused">你在键鼠前，这不算休息</span>` : "") +
+          (s.phase === "rest" ? `<br><span class="k">长按空格提前结束</span>` : "");
+      }
+      const phaseNames = { idle: "", pre_announce: "预告", enter: "闭眼", rest: "休息", exit: "睁眼" };
+      document.getElementById("phase").textContent =
+        s.phase === "idle" ? "" : `${phaseNames[s.phase] || s.phase}${s.tier ? " · " + s.tier : ""}`;
+      const rows = [];
+      const f = s.hud_fields || [];
+      if (f.includes("credit")) {
+        rows.push(`<span class="k">已获得休息</span> <span id="credit">${fmt(s.credit_s)}</span> <span class="k">/ ${fmt(s.required_s)}</span>`);
+      }
+      if (f.includes("away")) {
+        rows.push(`<span class="k">离席</span> <span class="v">${fmt(s.away_s)}</span> <span class="k">· 静止</span> <span class="v">${fmt(s.idle_s)}</span>`);
+      }
+      if (f.includes("debt")) rows.push(`<span class="k">债</span> <span class="v">${fmt(s.debt_s)}</span>`);
+      if (f.includes("unrested")) rows.push(`<span class="k">连续未有效休息</span> <span class="v">${fmt(s.unrested_s)}</span>`);
+      if (f.includes("water")) rows.push(`<span class="k">喝水</span> <span class="v">${s.water ?? 0}/${s.water_goal ?? 8}</span>`);
+      if (s.paused) rows.push(`<span id="paused">已暂停（${s.pause_reason || "at_keyboard"}）</span>`);
+      if (s.suppressed) rows.push(`<span class="k">抑制中</span> <span class="v">${s.suppressed}</span>`);
+      document.getElementById("fields").innerHTML = rows.join("<br>");
+    };
+    // 首帧就绪信号：宿主轮询 location.hash 来测"首次出帧耗时"
+    requestAnimationFrame(() => requestAnimationFrame(() => { location.hash = "ready"; }));
+  </script>
+</body>
+</html>
