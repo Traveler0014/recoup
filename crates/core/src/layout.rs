@@ -13,7 +13,7 @@
 //! - 取整只在最后一步做，中间保持 f64，避免 125% 下的累积误差。
 //!
 //! 契约：`place_*` 返回**逻辑**坐标（直接喂给 Tauri）；`PhysRect` 一律是物理像素。
-//! 参见 docs/decisions.md「平台与窗口」、docs/spike-webview-transparent.md。
+//! 参见 docs/explanation/decisions.md「平台与窗口」、docs/explanation/spike-webview-transparent.md。
 
 use serde::{Deserialize, Serialize};
 

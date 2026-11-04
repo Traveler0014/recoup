@@ -12,7 +12,7 @@
 //! - 判定纯函数化之后，"覆盖层可见期间不得自我抑制"才能是断言而不是祈祷。
 //!
 //! 契约：`is_suppressed` 只读入参；返回 `Some(原因)` 表示"别打扰"。
-//! 参见 docs/decisions.md「抑制（不是离席、也不是暂停）」。
+//! 参见 docs/explanation/decisions.md「抑制（不是离席、也不是暂停）」。
 
 use crate::layout::PhysRect;
 

@@ -22,7 +22,7 @@ mod win {
     use windows::Win32::System::RemoteDesktop::{
         WTSConnectState, WTSFreeMemory, WTSQuerySessionInformationW, WTS_INFO_CLASS,
     };
-    use windows::Win32::System::SystemInformation::GetTickCount64;
+    use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_PRESENTATION_MODE};
 
@@ -36,8 +36,10 @@ mod win {
             if !GetLastInputInfo(&mut li).as_bool() {
                 return 0;
             }
-            let now = GetTickCount64();
-            now.saturating_sub(li.dwTime as u64) as i64
+            // LASTINPUTINFO.dwTime 是 32 位 tick，必须用 32 位 GetTickCount 并按 u32 回绕相减。
+            // 用 GetTickCount64 减 32 位值会在系统运行 49.7 天后算出巨大的空闲值。
+            let now = GetTickCount();
+            now.wrapping_sub(li.dwTime) as i64
         }
     }
 

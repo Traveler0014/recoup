@@ -13,7 +13,7 @@
 //! - 债的"时长/峰值"用固定步长对账本取样（`reduce` 是纯的）——一周的数据在这个步长下
 //!   是几千次前缀折叠，毫秒级。
 //!
-//! 契约：不写库、不改事件；只读 + 计算。参见 docs/acceptance-m0.md、docs/self-use-week.md §4。
+//! 契约：不写库、不改事件；只读 + 计算。参见 docs/how-to/run-a-week.md。
 
 use std::collections::BTreeMap;
 

@@ -60,6 +60,12 @@
     }
     const role = new URLSearchParams(location.search).get("role") || "hud";
     document.body.dataset.role = role;
+    // 工作期间且 hud.during_work = false：清空，不留常驻装饰。
+    window.recoupHidden = () => {
+      document.getElementById("fields").innerHTML = "";
+      document.getElementById("phase").textContent = "";
+      document.getElementById("veil").classList.remove("on");
+    };
     window.recoup = (s) => {
       last = s;
       const veil = document.getElementById("veil");

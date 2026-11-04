@@ -14,7 +14,7 @@
 //! - **`blink_budget` = 收拢时长 + 余量**：超过它还没听到"已到谷底"，就认定页面死了。
 //!
 //! 契约：调用方把每个动作翻译成页面/窗口操作；机器本身不碰任何 IO。
-//! 参见 docs/decisions.md「过场层：一个窗口盖住整个虚拟桌面」。
+//! 参见 docs/explanation/decisions.md「过场层：一个窗口盖住整个虚拟桌面」。
 
 use serde::{Deserialize, Serialize};
 
@@ -96,9 +96,14 @@ impl OverlayMachine {
     }
 
     /// 页面报"首个暗帧已绘制"。
-    pub fn on_dark(&mut self) {
+    ///
+    /// `trough_ms` 是本次谷底预计持续的时间，`extra_ms` 是主题未就绪时允许的延长量。
+    /// 必须在这里延长 deadline：谷底可能持续几十秒（整个休息时长），而收拢预算只有几百毫秒。
+    /// 不延长的话，看门狗会在进入谷底约 1 秒后把自己的画面收掉（旧版本的实际 bug）。
+    pub fn on_dark(&mut self, now_ms: Millis, trough_ms: i64, extra_ms: i64) {
         if self.state == OverlayState::Closing {
             self.state = OverlayState::Trough;
+            self.deadline_ms = now_ms + trough_ms.max(0) + extra_ms.max(0) + self.open_budget_ms;
         }
     }
 
@@ -148,7 +153,7 @@ mod tests {
     /// 一次完整眨眼。
     fn blink(m: &mut OverlayMachine) {
         assert_eq!(m.start_blink(T, CLOSE), OverlayAction::StartBlink);
-        m.on_dark();
+        m.on_dark(T, 5000, 0);
         assert_eq!(m.state, OverlayState::Trough);
     }
 
@@ -217,6 +222,22 @@ mod tests {
         assert_eq!(m.state, OverlayState::Idle);
         assert_eq!(m.force_hides, 1);
         assert!(!m.covers_screen());
+    }
+
+    #[test]
+    fn trough_does_not_trip_the_watchdog() {
+        // 谷底持续 5 秒：deadline 必须被延长到谷底之后，而不是收拢预算之后。
+        let mut m = OverlayMachine::default();
+        assert_eq!(m.start_blink(T, CLOSE), OverlayAction::StartBlink);
+        m.on_dark(T + 50, 5000, 0);
+        assert_eq!(
+            m.tick(T + CLOSE + 600),
+            OverlayAction::None,
+            "谷底期间不得兜底"
+        );
+        assert_eq!(m.end(T + 6000, OPEN), OverlayAction::OpenNow);
+        m.on_opened();
+        assert_eq!(m.state, OverlayState::Idle);
     }
 
     #[test]

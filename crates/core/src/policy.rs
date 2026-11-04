@@ -13,7 +13,7 @@
 //! - 纯函数：同样的事件流永远同样的结果，可回放检验。
 //!
 //! 契约：`adapt` 不产生副作用；`AdaptResult.scale` 直接喂给
-//! `SchedulePolicy::threshold_scale`。参见 docs/decisions.md、docs/m0-plan.md §3。
+//! `SchedulePolicy::threshold_scale`。参见 docs/explanation/decisions.md、docs/explanation/break-lifecycle.md。
 
 use crate::clock::Millis;
 use crate::event::{Event, EventKind};

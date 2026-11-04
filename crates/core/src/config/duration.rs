@@ -10,7 +10,7 @@
 //! - 返回毫秒而不是 `std::time::Duration`：账本全程用毫秒整数，少一层转换。
 //!
 //! 契约：`parse_duration` 不 panic；`1h30m` 这类复合写法按段累加。
-//! 参见 docs/decisions.md「主题与配置」。
+//! 参见 docs/explanation/decisions.md「主题与配置」。
 
 /// 解析失败的原因 + 一句可执行的提示（直接进诊断的第二行）。
 #[derive(Clone, Debug, PartialEq, Eq)]

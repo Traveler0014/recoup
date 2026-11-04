@@ -15,11 +15,13 @@
 //!   `Ctrl+Alt+Shift+X` 应急。钩子只写一个原子意图，判定仍在 tick 线程里做。
 //!
 //! 契约：`run()` 阻塞到应用退出；`warmup_report(path)` 建窗→等首帧→写落盘结果后退出。
-//! 参见 docs/spike-webview-transparent.md、docs/decisions.md「平台与窗口」。
+//! 参见 docs/explanation/spike-webview-transparent.md、docs/explanation/decisions.md「平台与窗口」。
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use recoup_core::config::Config;
 use recoup_core::engine::Engine;
@@ -28,7 +30,7 @@ use recoup_core::schedule::SchedulePolicy;
 use recoup_core::{Clock, Store, SystemClock};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::signals::WinSignals;
 
@@ -87,9 +89,23 @@ struct Shared {
     bar_note: Option<(String, i64)>,
     /// 全部显示器（预告条要按鼠标所在屏定位）。
     mons: Vec<MonitorInfo>,
+    /// 主显示器（`on_top_all_monitors = false` 时的覆盖范围）。
+    primary: MonitorInfo,
     /// 上次刷新托盘 hover 文本的时刻（节流：别 1Hz 刷，有些 shell 会闪）。
     tray_tip_at: i64,
     tray_tip_text: String,
+    /// 配置文件路径与上次看到的修改时间（热重载）。
+    cfg_path: PathBuf,
+    cfg_mtime: Option<SystemTime>,
+    /// 上次生效的配置值（只为算“哪些键变了”）。
+    effective: BTreeMap<String, recoup_core::config::Effective>,
+    /// 进入 enter 阶段的时刻，以及页面报“已全黑”的时刻（生命周期推进用）。
+    enter_at_ms: Option<i64>,
+    enter_dark_at: Option<i64>,
+    /// 退出收尾只做一次。
+    shutdown_done: bool,
+    /// 今日累计水量（毫升），随 balance 一起刷新。
+    water_ml_today: f64,
 }
 
 /// 全部显示器（跨屏过场层要整个虚拟桌面）。
@@ -137,6 +153,34 @@ fn primary_monitor(app: &AppHandle) -> MonitorInfo {
             h: 1080,
             scale: 1.0,
         })
+}
+
+/// 覆盖层要铺哪块区域：`on_top_all_monitors` 决定是整块虚拟桌面还是只铺主屏。
+fn cover_for(
+    cfg: &Config,
+    mons: &[MonitorInfo],
+    primary: &MonitorInfo,
+) -> recoup_core::layout::Placement {
+    if cfg.general.on_top_all_monitors {
+        recoup_core::layout::cover_virtual_screen(mons, primary.scale_or_one())
+            .unwrap_or_else(|| cover_monitor(primary))
+    } else {
+        cover_monitor(primary)
+    }
+}
+
+/// 原生 dim 面要盖的范围（`on_top_all_monitors` 决定）。
+fn cover_phys(s: &Shared) -> Option<recoup_core::PhysRect> {
+    if s.cfg.general.on_top_all_monitors {
+        recoup_core::virtual_screen(&s.mons)
+    } else {
+        Some(recoup_core::PhysRect {
+            x: s.primary.x,
+            y: s.primary.y,
+            w: s.primary.w,
+            h: s.primary.h,
+        })
+    }
 }
 
 fn build_window(
@@ -599,8 +643,7 @@ pub fn iris_bench(out: std::path::PathBuf, runs: u32, cfg: Config, with_layer: b
             let mons = all_monitors(&handle);
             // 跨屏一个窗口（不是每屏一个）：同一份纯渐变，没有理由付 N 份内存。
             // 代价是非主屏会被按 DPI 拉伸——对渐变不可见，所以过场层不放文字。
-            let p = recoup_core::layout::cover_virtual_screen(&mons, m.scale_or_one())
-                .unwrap_or_else(|| cover_monitor(&m));
+            let p = cover_for(&cfg, &mons, &m);
             let win = if with_layer {
                 Some(build_window_url(
                     &handle,
@@ -682,7 +725,7 @@ pub fn iris_bench(out: std::path::PathBuf, runs: u32, cfg: Config, with_layer: b
                     let _ = win.eval("window.iris.reset()");
                     std::thread::sleep(Duration::from_millis(60));
                     let t0 = epoch_ms();
-                    let _ = win.eval(&format!(
+                    let _ = win.eval(format!(
                         "window.iris.blink({close},{trough},{open_ms},{i})"
                     ));
                     if let Some(at) =
@@ -755,7 +798,6 @@ pub fn iris_bench(out: std::path::PathBuf, runs: u32, cfg: Config, with_layer: b
     if res.is_err() && !out.exists() {
         let _ = std::fs::write(&out, "{\"error\":\"nogui\"}");
     }
-    let _ = cfg;
 }
 
 /// 取屏幕上一点的像素（GDI `BitBlt` —— 走的是 DWM 合成后的桌面，
@@ -802,15 +844,14 @@ fn epoch_ms() -> i64 {
 /// - `stall`：**页面还活着、画布还黑，但不再上报进度**——只有宿主的看门狗能解除黑屏。
 ///   这是能真正验证兜底的注入（杀进程那种会让透明窗口自己空掉，测不出宿主）。
 /// - 默认：杀掉 WebView2 的渲染进程，量"屏幕多久恢复"与"重建后还能不能眨眼"。
-pub fn iris_fault_bench(out: std::path::PathBuf, stall: bool) {
+pub fn iris_fault_bench(out: std::path::PathBuf, stall: bool, cfg: Config) {
     let out2 = out.clone();
     let res = tauri::Builder::default()
         .setup(move |app| {
             let handle = app.handle().clone();
             let m = primary_monitor(&handle);
             let mons = all_monitors(&handle);
-            let cover = recoup_core::layout::cover_virtual_screen(&mons, m.scale_or_one())
-                .unwrap_or_else(|| cover_monitor(&m));
+            let cover = cover_for(&cfg, &mons, &m);
             let rect = (
                 cover.logical_x,
                 cover.logical_y,
@@ -835,9 +876,9 @@ pub fn iris_fault_bench(out: std::path::PathBuf, stall: bool) {
                 let _ = wait_hash(&win, "ready", Duration::from_secs(10));
                 let before = sample_screen_rgb(pt.0, pt.1);
                 let close_ms = 600i64;
-                let mut machine = recoup_core::OverlayMachine::new(500);
+                let mut machine = recoup_core::OverlayMachine::new(cfg.transitions.max_trough_extension_ms);
                 let t0 = Instant::now();
-                let _ = win.eval(&format!(
+                let _ = win.eval(format!(
                     "window.iris.blink({close_ms},{},900,9)",
                     if stall { 100000 } else { 1200 }
                 ));
@@ -910,7 +951,7 @@ pub fn iris_fault_bench(out: std::path::PathBuf, stall: bool) {
 /// 但那等于把自证权交给运气）。这条路径**不写任何账本事件**，也不进托盘菜单。
 ///
 /// `full` 会顺带把"覆盖层可见期间不得自我抑制"这条断言真的跑出来。
-pub fn preview(kind: String, seconds: u64, fill: bool, facts: bool) {
+pub fn preview(cfg: Config, kind: String, seconds: u64, fill: bool, facts: bool) {
     let res = tauri::Builder::default()
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -918,7 +959,7 @@ pub fn preview(kind: String, seconds: u64, fill: bool, facts: bool) {
             let mons = all_monitors(&handle);
             let control = crate::control::ControlPlane::start_with(fill);
             let iris = if kind == "blink" || kind == "full" {
-                create_iris(&handle, 0)
+                create_iris(&handle, 0, &cfg)
             } else {
                 None
             };
@@ -926,7 +967,9 @@ pub fn preview(kind: String, seconds: u64, fill: bool, facts: bool) {
             std::thread::spawn(move || {
                 let mon = mons.first().copied().unwrap_or(m);
                 let t0 = Instant::now();
-                let mut machine = recoup_core::OverlayMachine::new(500);
+                let mut machine = recoup_core::OverlayMachine::new(
+                    cfg.transitions.max_trough_extension_ms.max(0),
+                );
                 let mut blinks = 0u32;
                 let mut self_suppressed: Option<&str> = None;
                 while t0.elapsed().as_secs() < seconds {
@@ -938,19 +981,20 @@ pub fn preview(kind: String, seconds: u64, fill: bool, facts: bool) {
                         {
                             blinks += 1;
                             let _ = machine.start_blink(epoch_ms(), 600);
-                            let _ = w.eval(&format!("window.iris.blink(600,2200,900,{blinks})"));
+                            let _ = w.eval(format!("window.iris.blink(600,2200,900,{blinks})"));
                         }
                     }
                     if kind == "dim" {
-                        if let Some(vs) = recoup_core::virtual_screen(&mons) {
-                            control.show_veil(vs, 0.85);
-                        }
+                        let cover = cover_for(&cfg, &mons, &mon);
+                        control.show_veil(cover.physical, 0.85);
                     }
                     if kind == "hud" {
                         control.show_hud(
                             &mon,
                             "已获得休息 12s / 20s · 离席 0s · 债 40s".to_string(),
                             0.6,
+                            &cfg.hud.corner,
+                            cfg.hud.opacity,
                         );
                     }
                     if kind == "full" || kind == "bar" {
@@ -992,7 +1036,7 @@ pub fn preview(kind: String, seconds: u64, fill: bool, facts: bool) {
 }
 
 /// 正经跑起来：窗口 + 托盘 + 全局按键 + tick 线程。
-pub fn run(cfg: Config, db_path: std::path::PathBuf) {
+pub fn run(cfg: Config, db_path: std::path::PathBuf, cfg_path: std::path::PathBuf) {
     let policy = cfg.ledger;
     let store = match Store::open(&db_path) {
         Ok(s) => s,
@@ -1015,7 +1059,7 @@ pub fn run(cfg: Config, db_path: std::path::PathBuf) {
         iris: None,
         tray_paused: false,
         tick: 0,
-        overlay: recoup_core::OverlayMachine::new(500),
+        overlay: recoup_core::OverlayMachine::new(cfg.transitions.max_trough_extension_ms),
         blink_token: 0,
         overlay_phase: None,
         overlay_armed: Arc::new(AtomicBool::new(false)),
@@ -1030,10 +1074,28 @@ pub fn run(cfg: Config, db_path: std::path::PathBuf) {
         pre_announce_at: None,
         bar_note: None,
         mons: Vec::new(),
+        primary: MonitorInfo {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+            scale: 1.0,
+        },
         tray_tip_at: 0,
         tray_tip_text: String::new(),
+        cfg_mtime: std::fs::metadata(&cfg_path).and_then(|m| m.modified()).ok(),
+        effective: recoup_core::config::load_file(&cfg_path).effective,
+        cfg_path,
+        enter_at_ms: None,
+        enter_dark_at: None,
+        shutdown_done: false,
+        water_ml_today: 0.0,
     }));
 
+    {
+        let mut g = shared.lock().unwrap();
+        refresh_adapt(&mut g);
+    }
     let state_for_setup = shared.clone();
     let res = tauri::Builder::default()
         .manage(shared.clone())
@@ -1041,25 +1103,11 @@ pub fn run(cfg: Config, db_path: std::path::PathBuf) {
             let handle = app.handle().clone();
             let m = primary_monitor(&handle);
 
-            // HUD：右下角一小块，永远穿透
             {
                 let mut st = state_for_setup.lock().unwrap();
                 st.mons = all_monitors(&handle);
+                st.primary = m;
             }
-            let hud_place = place_on_monitor(&m, 420.0, 180.0, Corner::BottomRight, 24.0);
-            let hud = build_window(
-                &handle,
-                "hud",
-                true,
-                (
-                    hud_place.logical_x,
-                    hud_place.logical_y,
-                    hud_place.logical_w,
-                    hud_place.logical_h,
-                ),
-                true,
-            )?;
-            hud.set_ignore_cursor_events(true)?;
 
             // 覆盖层（覆盖层/休息页共用）：铺满主屏，初始隐藏
             let veil_place =
@@ -1079,18 +1127,26 @@ pub fn run(cfg: Config, db_path: std::path::PathBuf) {
             veil.set_ignore_cursor_events(true)?;
 
             // 眨眼层：**常驻可见 + 全透明**（隐藏就不出帧，实测踩过）。
-            // 平时什么都不画，收到指令才收缩——这样眨眼延迟只有一帧。
-            let iris = if cfg.transitions.enabled {
-                create_iris(&handle, 0)
-            } else {
-                None
-            };
-
+            // 在后台线程里建：`wait_ready` 会等页面首帧，放在 setup 里会阻塞消息泵
+            // （warmup_report 已经踩过同一个坑）。第一次休息前有 30 分钟余量。
             {
                 let mut s = state_for_setup.lock().unwrap();
-                s.hud = Some(hud.clone());
+                // HUD 由原生控制平面绘制；不再建第二个 WebView HUD，
+                // 避免两块文字叠在同一个角落，也省一个渲染进程。
+                s.hud = None;
                 s.veil = Some(veil.clone());
-                s.iris = iris.clone();
+                s.iris = None;
+            }
+            if cfg.transitions.enabled {
+                let h = handle.clone();
+                let sh = state_for_setup.clone();
+                let cfg2 = cfg.clone();
+                std::thread::spawn(move || {
+                    let w = create_iris(&h, 0, &cfg2);
+                    if let Ok(mut s) = sh.lock() {
+                        s.iris = w;
+                    }
+                });
             }
             // 预热：等覆盖层首帧，然后藏起来并记下耗时
             {
@@ -1107,20 +1163,56 @@ pub fn run(cfg: Config, db_path: std::path::PathBuf) {
 
             build_tray(&handle, &cfg, &state_for_setup)?;
             spawn_overlay_watchdog(state_for_setup.clone());
-            crate::keys::install(cfg.interaction.hold_ms.max(200) as u64);
+            crate::keys::install(
+                cfg.interaction.hold_ms.max(200) as u64,
+                &cfg.interaction.hold_key,
+                &cfg.interaction.postpone_key,
+                &cfg.interaction.emergency,
+            );
             spawn_tick_thread(handle.clone(), state_for_setup.clone());
             spawn_topmost_keeper(state_for_setup.clone());
             Ok(())
         })
-        .run(tauri::generate_context!());
-    if let Err(e) = res {
-        eprintln!("tauri 运行失败: {e}");
+        .build(tauri::generate_context!());
+    match res {
+        Ok(app) => app.run(|app, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                settle_on_exit(app);
+            }
+        }),
+        Err(e) => eprintln!("tauri 运行失败: {e}"),
+    }
+}
+
+/// 退出前把进行中的休息与会话写成事件。`Ctrl+C` 直接杀进程时不保证执行。
+fn settle_on_exit(app: &AppHandle) {
+    let Some(state) = app.try_state::<Arc<Mutex<Shared>>>() else {
+        return;
+    };
+    let Ok(mut s) = state.lock() else { return };
+    if s.shutdown_done {
+        return;
+    }
+    s.shutdown_done = true;
+    let now = SystemClock.now_ms();
+    s.engine.shutdown(now);
+    let events = s.engine.drain();
+    let policy = s.policy;
+    for e in &events {
+        let _ = s.store.append(e, &policy);
     }
 }
 
 fn build_tray(app: &AppHandle, cfg: &Config, shared: &Arc<Mutex<Shared>>) -> tauri::Result<()> {
     let pause = MenuItem::with_id(app, "pause", "暂停（仍记账）", true, None::<&str>)?;
-    let postpone = MenuItem::with_id(app, "postpone", "推后 5 分钟", true, None::<&str>)?;
+    let postpone_label = format!(
+        "推后 {}",
+        recoup_core::config::format_duration(cfg.interaction.postpone_duration_ms)
+    );
+    let postpone = MenuItem::with_id(app, "postpone", postpone_label, true, None::<&str>)?;
     let reason_menu = Submenu::with_id(app, "skip", "跳过（需选理由）", true)?;
     for r in &cfg.interaction.reasons {
         reason_menu.append(&MenuItem::with_id(
@@ -1153,9 +1245,13 @@ fn build_tray(app: &AppHandle, cfg: &Config, shared: &Arc<Mutex<Shared>>) -> tau
         .on_menu_event(move |app, event| {
             let id = event.id().0.clone();
             let now = recoup_core::SystemClock.now_ms();
+            if id == "quit" {
+                // 先退出再让回调去锁：避免在持锁时同步触发 ExitRequested 造成死锁。
+                app.exit(0);
+                return;
+            }
             let mut s = shared.lock().unwrap();
             match id.as_str() {
-                "quit" => app.exit(0),
                 "pause" => {
                     s.tray_paused = !s.tray_paused;
                     let paused = s.tray_paused;
@@ -1185,6 +1281,81 @@ fn build_tray(app: &AppHandle, cfg: &Config, shared: &Arc<Mutex<Shared>>) -> tau
     Ok(())
 }
 
+/// 本地日起点（毫秒）。
+fn day_start_ms(now_ms: i64, utc_offset_min: i32) -> i64 {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let off = i64::from(utc_offset_min) * 60 * 1000;
+    ((now_ms + off).div_euclid(DAY)) * DAY - off
+}
+
+/// 按最近 24 小时的跳过率重算阈值缩放。只降不升；`on_high_skip = "hold"` 时不降。
+fn refresh_adapt(s: &mut Shared) {
+    if !s.cfg.policy.adapt {
+        return;
+    }
+    let mut sched = SchedulePolicy::from_config(&s.cfg);
+    if s.cfg.policy.on_high_skip == "shorten" {
+        if let Ok(events) = s.store.events() {
+            let r = recoup_core::policy::adapt(
+                &events,
+                &recoup_core::policy::AdaptPolicy::default(),
+                SystemClock.now_ms(),
+            );
+            sched.threshold_scale = r.scale;
+        }
+    }
+    s.engine.set_schedule(sched);
+}
+
+/// 配置热重载：文件变了就重新加载；有错误保留旧配置。
+fn reload_config(s: &mut Shared) {
+    let mtime = std::fs::metadata(&s.cfg_path)
+        .and_then(|m| m.modified())
+        .ok();
+    if mtime == s.cfg_mtime {
+        return;
+    }
+    s.cfg_mtime = mtime;
+    let loaded = recoup_core::config::load_file(&s.cfg_path);
+    if loaded.has_errors() {
+        eprintln!("[recoup] 配置文件有错误，保留旧配置（recoup config check 查看位置）");
+        return;
+    }
+    let changes: Vec<recoup_core::event::ConfigChange> = loaded
+        .effective
+        .iter()
+        .filter_map(|(k, new)| {
+            let old = s.effective.get(k)?;
+            (old.value != new.value).then(|| recoup_core::event::ConfigChange {
+                key: k.clone(),
+                old_value: old.value.to_toml(),
+                new_value: new.value.to_toml(),
+            })
+        })
+        .collect();
+    s.effective = loaded.effective;
+    if changes.is_empty() {
+        return;
+    }
+    let cfg = loaded.config.clone();
+    s.cfg = cfg.clone();
+    s.policy = cfg.ledger;
+    s.engine.apply_config(&cfg);
+    s.engine.set_schedule(SchedulePolicy::from_config(&cfg));
+    let n = changes.len();
+    let ev = recoup_core::Event::new(
+        SystemClock.now_ms(),
+        recoup_core::EventKind::ConfigReloaded { changes },
+    );
+    let policy = s.policy;
+    let _ = s.store.append(&ev, &policy);
+    if s.cfg.policy.trusted_mode {
+        // 切到信任模式时立刻睁眼，不把已经压下去的画面留在屏幕上。
+        try_open(s, SystemClock.now_ms());
+    }
+    eprintln!("[recoup] 配置已热更新：{n} 个键");
+}
+
 fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
     let handle_for_iris = app.clone();
     let shared_for_rebuild = Arc::clone(&shared);
@@ -1202,6 +1373,17 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
                     .store
                     .balance(&s.policy, &SystemClock)
                     .unwrap_or(s.balance);
+                let now = SystemClock.now_ms();
+                let start = day_start_ms(now, s.policy.utc_offset_min);
+                s.water_ml_today = s.store.water_ml_since(start).unwrap_or(s.water_ml_today);
+            }
+            // 自适应：每 5 分钟按最近 24 小时的跳过率重算一次（只降不升）。
+            if s.tick % 300 == 0 {
+                refresh_adapt(&mut s);
+            }
+            // 热重载：每 20 秒看一次文件修改时间。有错就保留旧配置，不让运行中的会话变砖。
+            if s.tick % 20 == 0 {
+                reload_config(&mut s);
             }
 
             // 全局按键意图（钩子只写原子）
@@ -1228,8 +1410,8 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
             }
 
             // 呈现：阶段决定覆盖层可见性，HUD 常驻
-            let phase = s.engine.phase();
-            let running = s.engine.running_state();
+            let mut phase = s.engine.phase();
+            let mut running = s.engine.running_state();
             let now_ms = SystemClock.now_ms();
             let blink_ms = s.cfg.transitions.blink_ms;
 
@@ -1246,8 +1428,9 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
                 let seq = s.iris_seq;
                 let handle2 = handle_for_iris.clone();
                 let shared2 = Arc::clone(&shared_for_rebuild);
+                let cfg2 = s.cfg.clone();
                 std::thread::spawn(move || {
-                    let w = create_iris(&handle2, seq);
+                    let w = create_iris(&handle2, seq, &cfg2);
                     if let Ok(mut s) = shared2.lock() {
                         s.iris_rebuilding = false;
                         match w {
@@ -1285,9 +1468,21 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
                     .find(|b| running.map(|r| r.tier) == Some(b.tier))
                     .map(|b| b.present.clone())
                     .unwrap_or_default();
-                if in_rest {
+                if in_rest && !s.cfg.policy.trusted_mode {
                     let theme = s.cfg.themes.get(&present);
-                    let kind = theme.map(|t| t.kind.as_str()).unwrap_or("none");
+                    // 内置 `dim` 不需要写 `[themes.dim]`：按层取 0.25 / 0.85。
+                    let (kind, default_amount) = match theme {
+                        Some(t) => (t.kind.as_str(), 0.85),
+                        None if present == "dim" => (
+                            "dim",
+                            if running.map(|r| r.tier) == Some(recoup_core::Tier::Micro) {
+                                0.25
+                            } else {
+                                0.85
+                            },
+                        ),
+                        None => ("none", 0.0),
+                    };
                     if kind == "dim" {
                         let amount = theme
                             .and_then(|t| t.params.get("amount"))
@@ -1296,9 +1491,9 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
                                 recoup_core::config::Value::Int(i) => Some(*i as f32),
                                 _ => None,
                             })
-                            .unwrap_or(0.85);
-                        if let Some(vs) = recoup_core::virtual_screen(&s.mons) {
-                            s.control.show_veil(vs, amount);
+                            .unwrap_or(default_amount);
+                        if let Some(cover) = cover_phys(&s) {
+                            s.control.show_veil(cover, amount);
                         }
                     }
                 }
@@ -1313,15 +1508,45 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
                     } else {
                         0.0
                     };
-                    let text = format!(
-                        "已获得休息 {} / {} · 离席 {} · 债 {}",
-                        hhmm(r.rest_ms / 1000),
-                        hhmm(r.planned_ms / 1000),
-                        hhmm(r.away_ms / 1000),
-                        hhmm(s.balance.debt_s)
-                    );
+                    let f = &s.cfg.hud.fields;
+                    let mut parts = Vec::new();
+                    if f.iter().any(|x| x == "credit") {
+                        parts.push(format!(
+                            "已获得休息 {} / {}",
+                            hhmm(r.rest_ms / 1000),
+                            hhmm(r.planned_ms / 1000)
+                        ));
+                    }
+                    if f.iter().any(|x| x == "away") {
+                        parts.push(format!("离席 {}", hhmm(r.away_ms / 1000)));
+                    }
+                    if f.iter().any(|x| x == "debt") {
+                        parts.push(format!("债 {}", hhmm(s.balance.debt_s)));
+                    }
+                    if f.iter().any(|x| x == "water") {
+                        let goal = s
+                            .cfg
+                            .breaks
+                            .iter()
+                            .find(|b| Some(b.tier) == running.map(|r| r.tier))
+                            .and_then(|b| b.hydrate)
+                            .map(|(_, g)| g)
+                            .unwrap_or(8);
+                        let cups = (s.water_ml_today / 250.0).floor() as i64;
+                        parts.push(format!("喝水 {cups}/{goal}"));
+                    }
+                    let text = if parts.is_empty() {
+                        format!(
+                            "已获得休息 {} / {}",
+                            hhmm(r.rest_ms / 1000),
+                            hhmm(r.planned_ms / 1000)
+                        )
+                    } else {
+                        parts.join(" · ")
+                    };
                     let mon = cursor_monitor(&s);
-                    s.control.show_hud(&mon, text, frac);
+                    s.control
+                        .show_hud(&mon, text, frac, &s.cfg.hud.corner, s.cfg.hud.opacity);
                 } else if matches!(phase, P::PreAnnounce) {
                     if s.pre_announce_at.is_none() {
                         s.pre_announce_at = Some(now_ms);
@@ -1344,105 +1569,202 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
                     s.control.show_bar(&mon, text, hint, frac);
                 } else if s.cfg.hud.enabled && s.cfg.hud.during_work {
                     // 工作期间常驻是可选项（默认关）：常驻会变成装饰，三天后就看不见了
-                    let text = format!(
-                        "债 {} · 连续未有效休息 {}",
-                        hhmm(s.balance.debt_s),
-                        hhmm(s.balance.unrested_s)
-                    );
+                    let f = &s.cfg.hud.fields;
+                    let mut parts = Vec::new();
+                    if f.iter().any(|x| x == "debt") {
+                        parts.push(format!("债 {}", hhmm(s.balance.debt_s)));
+                    }
+                    if f.iter().any(|x| x == "unrested") {
+                        parts.push(format!("连续未有效休息 {}", hhmm(s.balance.unrested_s)));
+                    }
+                    if f.iter().any(|x| x == "water") {
+                        let cups = (s.water_ml_today / 250.0).floor() as i64;
+                        parts.push(format!("喝水 {cups}/8"));
+                    }
+                    let text = if parts.is_empty() {
+                        format!("债 {}", hhmm(s.balance.debt_s))
+                    } else {
+                        parts.join(" · ")
+                    };
                     let mon = cursor_monitor(&s);
-                    s.control.show_hud(&mon, text, 0.0);
+                    s.control
+                        .show_hud(&mon, text, 0.0, &s.cfg.hud.corner, s.cfg.hud.opacity);
                 } else {
                     s.control.hide();
                 }
             }
 
-            // ——— 过场层：安全状态机驱动。四条退出路径全走 end()，另加硬看门狗 ———
+            // ——— 过场层：状态机负责“不把屏幕留在黑屏”；生命周期由时钟兜底 ———
             let prev_overlay_phase = s.overlay_phase;
             let mut fault: Option<String> = None;
-            if s.iris.is_some() {
-                match phase {
-                    recoup_core::engine::Phase::Enter if prev_overlay_phase != Some(phase) => {
-                        if s.iris.is_none() {
-                            // 到休息开始还没就绪 → **这次不演眨眼**，照常休息照常记账，留痕
-                            s.iris_rebuilding = false;
-                            fault = Some("iris_not_ready_this_break".to_string());
+
+            let tier_cfg = |s: &Shared, r: Option<recoup_core::engine::RunningState>| {
+                s.cfg
+                    .breaks
+                    .iter()
+                    .find(|b| r.map(|x| x.tier) == Some(b.tier))
+                    .cloned()
+            };
+
+            // 页面回报：`dark:<token>:<epoch>` / `done:<token>`
+            if let Some(iris) = s.iris.clone() {
+                if let Ok(u) = iris.url() {
+                    if let Some(f) = u.fragment() {
+                        if f.starts_with("dark:") {
+                            let trough = running
+                                .map(|r| (r.planned_ms - r.rest_ms).max(0))
+                                .unwrap_or(0);
+                            let extra = s.cfg.transitions.max_trough_extension_ms;
+                            s.overlay.on_dark(now_ms, trough, extra);
+                            s.overlay_armed.store(false, Ordering::SeqCst);
+                            s.enter_dark_at = Some(now_ms);
+                        } else if f.starts_with("done:") {
+                            s.overlay.on_opened();
                         }
-                        let trough_ms = running
-                            .map(|r| (r.planned_ms - r.rest_ms).max(0))
-                            .unwrap_or(0);
+                    }
+                }
+            }
+
+            match phase {
+                recoup_core::engine::Phase::Enter if prev_overlay_phase != Some(phase) => {
+                    s.enter_at_ms = Some(now_ms);
+                    s.enter_dark_at = None;
+                    let no_transition = s.cfg.policy.trusted_mode
+                        || tier_cfg(&s, running)
+                            .map(|b| b.transition_in == "none")
+                            .unwrap_or(true)
+                        || s.iris.is_none();
+                    if !no_transition {
                         s.blink_token = s.blink_token.wrapping_add(1);
                         let token = s.blink_token;
                         if s.overlay.start_blink(now_ms, blink_ms)
                             == recoup_core::OverlayAction::StartBlink
                         {
-                            // 武装独立看门狗（它不看页面、不看 UI 线程）
                             s.overlay_armed.store(true, Ordering::SeqCst);
-                            s.overlay_deadline
-                                .store(now_ms + blink_ms + 500, Ordering::SeqCst);
+                            s.overlay_deadline.store(
+                                now_ms + blink_ms + s.cfg.transitions.max_trough_extension_ms + 500,
+                                Ordering::SeqCst,
+                            );
                             if let Some(iris) = s.iris.clone() {
-                                let _ = iris.eval(&format!(
-                                    "window.iris.blink({blink_ms},{trough_ms},900,{token})"
+                                // `hold()` 让画面停在谷底，直到宿主调 `open()`。
+                                // 不 hold 的话页面会按自己的时间线提前睁眼，与结算时钟打架。
+                                let _ = iris.eval(format!(
+                                    "window.iris.blink({blink_ms},0,900,{token});window.iris.hold()"
                                 ));
                             }
                         }
                     }
-                    recoup_core::engine::Phase::Exit if prev_overlay_phase != Some(phase) => {
-                        try_open(&mut s, now_ms);
-                    }
-                    recoup_core::engine::Phase::Idle if prev_overlay_phase != Some(phase) => {
-                        // 任何回到 Idle 的路径都必须保证已经睁过眼（幂等）
-                        try_open(&mut s, now_ms);
-                    }
-                    _ => {}
                 }
-                // 页面回报：`dark:<token>:<epoch>` / `done:<token>`
-                if let Some(iris) = s.iris.clone() {
-                    if let Ok(u) = iris.url() {
-                        if let Some(f) = u.fragment() {
-                            if f.starts_with("dark:") {
-                                s.overlay.on_dark();
-                                // 进了谷底：收拢阶段的看门狗可以退伍（睁眼的兜底由状态机管）
-                                s.overlay_armed.store(false, Ordering::SeqCst);
-                            } else if f.starts_with("done:") {
-                                s.overlay.on_opened();
-                            }
-                        }
-                    }
+                recoup_core::engine::Phase::Exit if prev_overlay_phase != Some(phase) => {
+                    try_open(&mut s, now_ms);
                 }
-                // 独立看门狗线程已经兜过底 → 这里只负责清状态 + 记事件
-                if s.overlay_fault.swap(false, Ordering::SeqCst) {
-                    let _ = s.overlay.tick(now_ms + 1_000_000); // 让状态机回到 Idle
-                    s.iris_faults += 1;
-                    if s.iris_faults >= 2 {
-                        // 熔断：连续两次失败 → 本会话降级，并**留痕**（用户才知道为什么变"不顺"）
-                        s.iris_disabled = true;
-                        s.iris = None;
-                        fault = Some("iris_disabled_for_session".to_string());
-                    } else {
-                        // 只打标记：**引擎循环不做阻塞工作**——那几秒里信号采样会停，
-                        // idle/away 的区间划分会被错算，账本"由证据决定"不能在故障路径上
-                        // 被打回猜测。重建交给后台线程，时机在预告期（有 15~20 秒余量）。
-                        s.iris = None;
-                        s.iris_needs_rebuild = true;
-                        fault = Some("iris_watchdog".to_string());
-                    }
+                recoup_core::engine::Phase::Idle if prev_overlay_phase != Some(phase) => {
+                    // 任何回到 Idle 的路径都必须保证已经睁过眼（幂等）
+                    try_open(&mut s, now_ms);
+                    s.enter_at_ms = None;
+                    s.enter_dark_at = None;
                 }
-                // 本线程的看门狗：覆盖"睁眼卡住"这类进程内可见的异常
-                if s.overlay.tick(now_ms) == recoup_core::OverlayAction::ForceHide {
-                    if let Some(iris) = s.iris.clone() {
-                        let _ = iris.eval("window.iris.reset()");
-                    }
+                _ => {}
+            }
+
+            // 独立看门狗线程已经兜过底 → 这里只负责清状态 + 记事件
+            if s.overlay_fault.swap(false, Ordering::SeqCst) {
+                let _ = s.overlay.tick(now_ms + 1_000_000); // 让状态机回到 Idle
+                s.iris_faults += 1;
+                if s.iris_faults >= 2 {
+                    // 熔断：连续两次失败 → 本会话降级，并留痕
+                    s.iris_disabled = true;
+                    s.iris = None;
+                    fault = Some("iris_disabled_for_session".to_string());
+                } else {
+                    // 重建交给后台线程（引擎循环不许阻塞）
+                    s.iris = None;
+                    s.iris_needs_rebuild = true;
                     fault = Some("iris_watchdog".to_string());
                 }
-                s.overlay_phase = if matches!(phase, recoup_core::engine::Phase::Idle) {
-                    None
-                } else {
-                    Some(phase)
-                };
             }
-            // 覆盖层只在"盖着屏幕"的时候可见；否则一律藏起来（绝不留在黑屏上）
-            let visible =
-                !matches!(phase, recoup_core::engine::Phase::Idle) && s.overlay.covers_screen();
+            // 本线程的看门狗：覆盖“睁眼卡住”这类进程内可见的异常
+            if s.overlay.tick(now_ms) == recoup_core::OverlayAction::ForceHide {
+                if let Some(iris) = s.iris.clone() {
+                    let _ = iris.eval("window.iris.reset()");
+                }
+                fault = Some("iris_watchdog".to_string());
+            }
+
+            // ——— 生命周期推进：不依赖页面/主题也能走完 Enter → Rest → Exit → Idle ———
+            if s.engine.phase() == recoup_core::engine::Phase::Enter {
+                let no_transition = s.cfg.policy.trusted_mode
+                    || tier_cfg(&s, running)
+                        .map(|b| b.transition_in == "none")
+                        .unwrap_or(true)
+                    || s.iris.is_none();
+                // `dark` 是首个暗帧，收拢还没走完。等收拢结束再进 Rest，
+                // 保证「过场不计入休息时长」。
+                let dark_done = s
+                    .enter_dark_at
+                    .map(|t| now_ms - t >= blink_ms)
+                    .unwrap_or(false);
+                let overtime = s
+                    .enter_at_ms
+                    .map(|t| {
+                        now_ms - t >= blink_ms + s.cfg.transitions.max_trough_extension_ms + 200
+                    })
+                    .unwrap_or(false);
+                if no_transition || dark_done || overtime {
+                    if overtime && s.enter_dark_at.is_none() {
+                        fault = Some("iris_enter_timeout".to_string());
+                    }
+                    s.engine.notify_enter_done(now_ms);
+                }
+            }
+            if s.engine.phase() == recoup_core::engine::Phase::Exit {
+                let no_transition = s.cfg.policy.trusted_mode
+                    || tier_cfg(&s, running)
+                        .map(|b| b.transition_out == "none")
+                        .unwrap_or(true)
+                    || s.iris.is_none();
+                let opened = matches!(s.overlay.state, recoup_core::OverlayState::Idle);
+                if no_transition || opened {
+                    s.engine.notify_exit_done(now_ms);
+                }
+            }
+
+            // notify 可能刚改过阶段：重新取一次给呈现用
+            phase = s.engine.phase();
+            running = s.engine.running_state();
+            s.overlay_phase = if matches!(phase, recoup_core::engine::Phase::Idle) {
+                None
+            } else {
+                Some(phase)
+            };
+
+            // 覆盖层只在“会遮挡且不在信任模式”时可见；否则一律藏起来。
+            let present = s
+                .cfg
+                .breaks
+                .iter()
+                .find(|b| running.map(|r| r.tier) == Some(b.tier))
+                .map(|b| b.present.clone())
+                .unwrap_or_default();
+            let present_kind = s
+                .cfg
+                .themes
+                .get(&present)
+                .map(|t| t.kind.as_str())
+                .unwrap_or(if present == "dim" { "dim" } else { "none" });
+            let blocking = !s.cfg.policy.trusted_mode;
+            let in_rest = matches!(
+                phase,
+                recoup_core::engine::Phase::Enter
+                    | recoup_core::engine::Phase::Rest
+                    | recoup_core::engine::Phase::Exit
+            );
+            let use_native_dim = blocking && in_rest && present_kind == "dim";
+            let has_content = !present.is_empty() && present != "none";
+            let visible = blocking
+                && has_content
+                && !use_native_dim
+                && (in_rest || s.overlay.covers_screen());
             if let Some(veil) = s.veil.clone() {
                 let _ = if visible { veil.show() } else { veil.hide() };
                 if visible {
@@ -1490,12 +1812,18 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
             }
 
             let json = hud_json(&s, running, phase);
+            let hud_active = s.cfg.hud.enabled
+                && (s.cfg.hud.during_work || !matches!(phase, recoup_core::engine::Phase::Idle));
             if let Some(hud) = s.hud.clone() {
-                let _ = hud.eval(&format!("window.recoup({json})"));
+                if hud_active {
+                    let _ = hud.eval(format!("window.recoup({json})"));
+                } else {
+                    let _ = hud.eval("window.recoupHidden()");
+                }
             }
             if let Some(veil) = s.veil.clone() {
                 if visible {
-                    let _ = veil.eval(&format!("window.recoup({json})"));
+                    let _ = veil.eval(format!("window.recoup({json})"));
                 }
             }
             let _ = app;
@@ -1504,11 +1832,10 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
 }
 
 /// 建一个覆盖整个虚拟桌面的常驻过场窗口（滚动 label：重建时不与死窗口撞名）。
-fn create_iris(app: &AppHandle, seq: u32) -> Option<WebviewWindow> {
+fn create_iris(app: &AppHandle, seq: u32, cfg: &Config) -> Option<WebviewWindow> {
     let m = primary_monitor(app);
     let mons = all_monitors(app);
-    let cover = recoup_core::layout::cover_virtual_screen(&mons, m.scale_or_one())
-        .unwrap_or_else(|| cover_monitor(&m));
+    let cover = cover_for(cfg, &mons, &m);
     let w = build_window_url(
         app,
         &format!("iris-{seq}"),
@@ -1526,8 +1853,11 @@ fn create_iris(app: &AppHandle, seq: u32) -> Option<WebviewWindow> {
     let _ = w.set_ignore_cursor_events(true);
     exclude_from_capture(&w);
     force_physical_rect(&w, cover.physical);
-    // 冷启动要等首帧（这就是预热存在的理由）
-    let _ = wait_ready(&w, Duration::from_secs(5));
+    // 冷启动要等首帧（这就是预热存在的理由）。
+    // 超时由 `general.theme_ready_timeout` 决定；超时也不丢弃窗口：
+    // 第一次眨眼会降级为无过场，但后续仍可用。
+    let timeout = Duration::from_millis(cfg.general.theme_ready_timeout_ms.max(200) as u64);
+    let _ = wait_ready(&w, timeout);
     Some(w)
 }
 
@@ -1565,18 +1895,22 @@ fn hud_json(
         ),
         None => ("null".to_string(), 0, 0, 0, 0, false, None),
     };
-    let required = s
+    let brk = s
         .cfg
         .breaks
         .iter()
-        .find(|b| running.map(|r| r.tier) == Some(b.tier))
-        .map(|b| b.duration_ms / 1000)
-        .unwrap_or(required_s);
+        .find(|b| running.map(|r| r.tier) == Some(b.tier));
+    let required = brk.map(|b| b.duration_ms / 1000).unwrap_or(required_s);
+    let water_goal = brk
+        .and_then(|b| b.hydrate)
+        .map(|(_, goal)| goal)
+        .unwrap_or(8);
+    let water = (s.water_ml_today / 250.0).floor() as i64;
     format!(
         "{{\"phase\":\"{phase_name}\",\"tier\":{tier},\"credit_s\":{credit_s},\"required_s\":{required},\
           \"away_s\":{away_s},\"idle_s\":{idle_s},\"paused\":{paused},\"pause_reason\":{pr},\
           \"debt_s\":{debt},\"unrested_s\":{unrested},\"suppressed\":{sup},\
-          \"hud_fields\":{fields},\"water\":0,\"water_goal\":8}}",
+          \"hud_fields\":{fields},\"water\":{water},\"water_goal\":{water_goal}}}",
         pr = serde_json::to_string(&pause_reason).unwrap_or("null".into()),
         debt = s.balance.debt_s,
         unrested = s.balance.unrested_s,

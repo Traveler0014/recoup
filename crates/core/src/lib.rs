@@ -11,7 +11,7 @@
 //! - `reduce` 是纯函数（`Clock` 注入）：30 分钟的债曲线要能在毫秒内单测。
 //!
 //! 契约：core 不认识"窗口""主题""托盘"；app 层只能通过本 crate 的公开 API 记账。
-//! 参见 `docs/decisions.md`、`docs/m0-plan.md`。
+//! 参见 `docs/explanation/decisions.md`、`docs/explanation/break-lifecycle.md`。
 
 pub mod clock;
 pub mod config;

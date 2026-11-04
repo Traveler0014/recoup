@@ -12,7 +12,7 @@
 //!
 //! 契约：`check` 只读不写，永远不 panic；每条诊断的 `path` 都要能在生效表里找到
 //! （唯一例外是整体性问题，用 `<...>` 形式）。
-//! 参见 docs/decisions.md「主题与配置」。
+//! 参见 docs/explanation/decisions.md「主题与配置」。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -218,18 +218,6 @@ pub fn check(
             }
         }
     }
-    match parse_skip_reason_policy(&cfg.interaction.skip_reason) {
-        Ok(()) => {}
-        Err(help) => err(
-            origin,
-            eff,
-            "interaction.skip_reason",
-            format!("无法解析 `{}`", cfg.interaction.skip_reason),
-            help,
-            out,
-        ),
-    }
-
     // 6) 离席信号名必须在枚举内（只认强信号）
     for s in &cfg.inputs.away {
         if !STRONG_SIGNALS.contains(&s.as_str()) {
@@ -314,17 +302,6 @@ pub fn check(
                 out,
             );
         }
-    }
-}
-
-/// `always` / `off` / `after:N`
-pub fn parse_skip_reason_policy(s: &str) -> Result<(), String> {
-    match s {
-        "always" | "off" => Ok(()),
-        _ => match s.strip_prefix("after:") {
-            Some(n) if n.parse::<u32>().is_ok() => Ok(()),
-            _ => Err("写成 always / off / after:N（N 是正整数）".into()),
-        },
     }
 }
 

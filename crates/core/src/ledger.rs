@@ -27,7 +27,7 @@
 //!
 //! 契约：事件必须按 `at_ms` 非递减顺序传入（`store::events()` 已保证）；
 //! 同一 `break_id` 的 settle 只应出现一次。
-//! 参见 docs/decisions.md「机制与账本」、docs/m0-plan.md §2。
+//! 参见 docs/explanation/decisions.md「机制与账本」、docs/explanation/break-lifecycle.md。
 
 use serde::{Deserialize, Serialize};
 
@@ -292,8 +292,10 @@ pub fn credit_for(tier: &TierPolicy, facts: RestFacts, policy: &LedgerPolicy) ->
 }
 
 /// 这次休息是否"有效"（清 `unrested_s`、打断连续在工位段、记 `last_effective_rest`）。
-pub fn is_effective_rest(tier: &TierPolicy, credited_s: i64) -> bool {
-    tier.min_credit_s > 0 && credited_s >= tier.min_credit_s
+///
+/// `require_away_s` 是额外门槛：长层要求真实离席够久，只有信用达标但没离席不算有效休息。
+pub fn is_effective_rest(tier: &TierPolicy, credited_s: i64, away_s: i64) -> bool {
+    tier.min_credit_s > 0 && credited_s >= tier.min_credit_s && away_s >= tier.require_away_s
 }
 
 /// 本地日序号（用于跨天重置）。
@@ -317,6 +319,8 @@ struct Fold {
     /// 累积到不足一秒的零头（毫秒）。为什么要有：每次事件都 flush 一次工作时长，
     /// 若每次都把 <1s 截掉，事件多的时候会系统性少记债。
     accrued_ms: Millis,
+    /// 会话是否还在进行。休息关闭工作区间后，结算时靠它决定要不要重新打开。
+    session_active: bool,
 }
 
 impl Fold {
@@ -329,6 +333,7 @@ impl Fold {
             credited_until_ms: 0,
             rest_started_at: None,
             accrued_ms: 0,
+            session_active: false,
         }
     }
 
@@ -400,6 +405,7 @@ pub fn reduce(events: &[Event], policy: &LedgerPolicy, clock: &dyn Clock) -> Bal
         }
         match &ev.kind {
             EventKind::WorkStarted { .. } => {
+                f.session_active = true;
                 // 防御：重复 WorkStarted 时先把上一段结掉，不让债凭空消失。
                 if let Some(prev) = f.work_open_at.replace(at) {
                     f.accrue_span(prev, at, policy);
@@ -409,6 +415,7 @@ pub fn reduce(events: &[Event], policy: &LedgerPolicy, clock: &dyn Clock) -> Bal
                 }
             }
             EventKind::WorkEnded { .. } => {
+                f.session_active = false;
                 if let Some(prev) = f.work_open_at.take() {
                     f.accrue_span(prev, at, policy);
                 }
@@ -417,6 +424,7 @@ pub fn reduce(events: &[Event], policy: &LedgerPolicy, clock: &dyn Clock) -> Bal
                 // 而按裁定，长层绑定的字段只允许在「有效休息」与「会话边界」上归零。
             }
             EventKind::SessionClosed { .. } => {
+                f.session_active = false;
                 // 会话结束：闭合工作区间与连续段，并把"连续未有效休息"归零。
                 // 为什么归零：睡了一夜/午休一小时，本身就是最好的休息；
                 // 不归零的话第二天第一件事是吃一次长休息，周报的"最长连续未休息"也被隔夜污染。
@@ -427,7 +435,10 @@ pub fn reduce(events: &[Event], policy: &LedgerPolicy, clock: &dyn Clock) -> Bal
                 f.bal.unrested_s = 0;
             }
             EventKind::BreakRestStarted { .. } => {
-                // 休息期不累积债：债只由工作区间累积。
+                // 休息期不累积债：在休息开始的时刻闭合工作区间。
+                if let Some(prev) = f.work_open_at.take() {
+                    f.accrue_span(prev, at, policy);
+                }
                 f.rest_started_at = Some(at);
             }
             EventKind::BreakRestEnded { .. } => {
@@ -471,16 +482,25 @@ pub fn reduce(events: &[Event], policy: &LedgerPolicy, clock: &dyn Clock) -> Bal
                         f.bal.skip_streak += 1;
                     }
                 }
-                if is_effective_rest(&tp, credit) {
+                if is_effective_rest(&tp, credit, (*away_s).max(0)) {
                     f.bal.last_effective_rest_at_ms = Some(at);
                     f.bal.unrested_s = 0;
-                    // 有效休息会打断"连续在工作会话内"段；截在**休息开始**处，
-                    // 否则休息本身会被算进工作时长。
-                    let streak_end = f.rest_started_at.take().unwrap_or(at);
-                    f.close_streak(streak_end);
-                    if f.work_open_at.is_some() {
-                        f.streak_at = Some(at);
+                    // 只有 short / long 的有效休息才算"离开工位一段"，打断连续段。
+                    // 微休息只是压暗屏幕，人还在工位；若也清零，short/long 的
+                    // `work_continuous` 永远达不到，三层会退化成一层。
+                    if *tier != Tier::Micro {
+                        let streak_end = f.rest_started_at.take().unwrap_or(at);
+                        f.close_streak(streak_end);
+                        if f.session_active {
+                            f.streak_at = Some(at);
+                        }
+                    } else {
+                        let _ = f.rest_started_at.take();
                     }
+                }
+                // 休息结束：会话还在就重新打开工作区间（退出过场不计入工作）。
+                if f.session_active && f.work_open_at.is_none() {
+                    f.work_open_at = Some(at);
                 }
             }
             EventKind::AwayObserved {
@@ -545,9 +565,18 @@ pub fn reduce(events: &[Event], policy: &LedgerPolicy, clock: &dyn Clock) -> Bal
                 f.bal.skipped += 1;
                 f.bal.skip_streak += 1;
                 f.bal.last_settled_at_ms = Some(at);
+                // 如果是在 Rest 里跳过，工作区间在 RestStarted 时已关闭，这里恢复。
+                if f.session_active && f.work_open_at.is_none() {
+                    f.work_open_at = Some(at);
+                }
+            }
+            EventKind::BreakPostponed { .. } => {
+                // 推后发生在 Rest 里时同样要恢复工作区间。
+                if f.session_active && f.work_open_at.is_none() {
+                    f.work_open_at = Some(at);
+                }
             }
             EventKind::BreakScheduled { .. }
-            | EventKind::BreakPostponed { .. }
             | EventKind::Rating { .. }
             | EventKind::Hydration { .. }
             | EventKind::ThemeTimeout { .. }
@@ -938,11 +967,41 @@ mod tests {
             30,
             Confidence::High,
             Outcome::Done,
-            Tier::Micro,
+            Tier::Short,
         ));
         let clock = VirtualClock::new(T0 + 80 * MIN);
         let bal = reduce(&ev, &p, &clock);
         assert_eq!(bal.max_work_streak_s, 60 * 60, "有效休息打断连续段");
+    }
+
+    #[test]
+    fn micro_rest_does_not_split_the_work_streak() {
+        // 微休息只压暗屏幕，人还在工位。若它清零 current_streak，
+        // short/long 的 work_continuous 永远达不到。
+        let p = LedgerPolicy::default();
+        let mut ev = vec![Event::new(
+            T0,
+            EventKind::WorkStarted {
+                session_id: "s1".into(),
+            },
+        )];
+        ev.extend(rest(T0 + 60 * MIN, 30, "b1"));
+        ev.push(settle(
+            T0 + 60 * MIN + 30 * SEC,
+            30,
+            30,
+            Confidence::High,
+            Outcome::Done,
+            Tier::Micro,
+        ));
+        let clock = VirtualClock::new(T0 + 80 * MIN);
+        let bal = reduce(&ev, &p, &clock);
+        assert_eq!(bal.current_streak_s, 80 * 60, "微休息不清零连续段");
+        assert_eq!(
+            bal.unrested_s,
+            19 * 60 + 30,
+            "unrested 仍然被有效微休息清零"
+        );
     }
 
     #[test]
@@ -969,7 +1028,7 @@ mod tests {
         let clock = VirtualClock::new(T0 + 50 * MIN);
         let bal = reduce(&ev, &p, &clock);
         assert_eq!(bal.debt_s, 18, "30 分钟的债被推平，之后 18.5 分钟继续累积");
-        assert_eq!(bal.work_s, 50 * 60);
+        assert_eq!(bal.work_s, 48 * 60 + 30, "休息的 90 秒不算工作");
     }
 
     fn away_obs(from: Millis, secs: i64, away_s: i64, idle_s: i64, c: Confidence) -> Event {
@@ -1250,5 +1309,27 @@ mod tests {
         let c1 = VirtualClock::new(T0 + 31 * MIN);
         let c2 = VirtualClock::new(T0 + 31 * MIN);
         assert_eq!(reduce(&ev, &p, &c1), reduce(&ev, &p, &c2));
+    }
+}
+
+#[cfg(test)]
+mod require_away_tests {
+    use super::*;
+
+    #[test]
+    fn require_away_is_part_of_effective_rest() {
+        let tp = TierPolicy {
+            enforce: Enforce::Away,
+            planned_s: 300,
+            min_s: 60,
+            require_away_s: 240,
+            accepts_idle: false,
+            min_credit_s: 100,
+        };
+        assert!(
+            !is_effective_rest(&tp, 300, 200),
+            "信用够但离席不够，不算有效休息"
+        );
+        assert!(is_effective_rest(&tp, 300, 240));
     }
 }

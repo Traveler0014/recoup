@@ -16,7 +16,7 @@
 //!
 //! 契约：`load_str`/`load_file` 总是返回 `Loaded`；`Loaded::diagnostics` 里的
 //! 每条都能渲染成 `<file>:<line>:<col> <键路径>: <消息>` + 一行"期望："。
-//! 参见 docs/THEME-AND-CONFIG.md §5、docs/decisions.md「主题与配置」。
+//! 参见 docs/reference/config.md、docs/explanation/decisions.md「主题与配置」。
 
 pub mod duration;
 pub mod render;
@@ -272,7 +272,6 @@ pub struct Interaction {
     pub hold_key: String,
     pub hold_ms: i64,
     pub emergency: String,
-    pub skip_reason: String,
     pub reasons: Vec<String>,
 }
 
@@ -432,7 +431,6 @@ pub fn build_config(eff: &BTreeMap<String, Effective>) -> Config {
             hold_key: get_str(eff, "interaction.hold_dismiss.key"),
             hold_ms: get_dur(eff, "interaction.hold_dismiss.hold"),
             emergency: get_str(eff, "interaction.emergency"),
-            skip_reason: get_str(eff, "interaction.skip_reason"),
             reasons: get_list(eff, "interaction.reasons"),
         },
         hud: Hud {

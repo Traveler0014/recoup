@@ -10,7 +10,7 @@
 //!   且测试是单线程的，引入锁只会让测试更啰嗦。
 //!
 //! 契约：生产用 `SystemClock`；`VirtualClock` 的 `set/advance/advance_secs` 仅供
-//! 单测与事件回放。参见 docs/decisions.md「机制与账本」。
+//! 单测与事件回放。参见 docs/explanation/decisions.md「机制与账本」。
 
 /// 毫秒时间戳（Unix epoch）。
 pub type Millis = i64;

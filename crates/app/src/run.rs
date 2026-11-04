@@ -17,36 +17,37 @@ use std::time::Duration;
 use crate::config_path;
 use crate::{expand_home, signals::WinSignals};
 use recoup_core::config;
-use recoup_core::engine::Engine;
+use recoup_core::engine::{Engine, Phase};
 use recoup_core::schedule::SchedulePolicy;
-use recoup_core::{Store, SystemClock};
+use recoup_core::{Clock, Store, SystemClock};
 
-pub fn run(args: &[String]) {
+pub fn run(args: &[String]) -> i32 {
     let path = config_path(args);
     let loaded = config::load_file(&path);
     if loaded.has_errors() {
         eprintln!("配置有错误，先修：");
         eprintln!("{}", loaded.render_diagnostics());
-        return;
+        return 2;
     }
-    let cfg = loaded.config.clone();
-    let policy = cfg.ledger;
+    let mut cfg = loaded.config.clone();
+    let mut policy = cfg.ledger;
 
     let dir = expand_home(&cfg.general.data_dir);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("建目录失败 {}: {e}", dir.display());
-        return;
+        return 2;
     }
     let mut store = match Store::open(dir.join("recoup.sqlite")) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("打开数据库失败: {e}");
-            return;
+            return 2;
         }
     };
 
-    let sched = SchedulePolicy::from_config(&cfg);
-    let mut engine = Engine::new(&cfg, sched);
+    let mut sched = SchedulePolicy::from_config(&cfg);
+    let mut engine = Engine::new(&cfg, sched.clone());
+    let mut effective = loaded.effective.clone();
     let sig = WinSignals::new();
     let clock = SystemClock;
     let mut balance = store.balance(&policy, &clock).unwrap_or_default();
@@ -58,11 +59,73 @@ pub fn run(args: &[String]) {
     println!("按 Ctrl+C 结束。");
 
     let mut tick: u64 = 0;
+    let mut cfg_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     loop {
         if tick % 5 == 0 {
             balance = store.balance(&policy, &clock).unwrap_or(balance);
         }
-        let events = engine.tick(&sig, &balance);
+        if tick % 300 == 0 && cfg.policy.adapt {
+            if let Ok(events) = store.events() {
+                let r = recoup_core::policy::adapt(
+                    &events,
+                    &recoup_core::policy::AdaptPolicy::default(),
+                    SystemClock.now_ms(),
+                );
+                sched.threshold_scale = r.scale;
+                engine.set_schedule(sched.clone());
+            }
+        }
+        if tick % 20 == 0 {
+            let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if mtime != cfg_mtime {
+                cfg_mtime = mtime;
+                let loaded = config::load_file(&path);
+                if loaded.has_errors() {
+                    eprintln!("配置有错误，保留旧值");
+                } else {
+                    let changes: Vec<recoup_core::event::ConfigChange> = loaded
+                        .effective
+                        .iter()
+                        .filter_map(|(k, new)| {
+                            let old = effective.get(k)?;
+                            (old.value != new.value).then(|| recoup_core::event::ConfigChange {
+                                key: k.clone(),
+                                old_value: old.value.to_toml(),
+                                new_value: new.value.to_toml(),
+                            })
+                        })
+                        .collect();
+                    effective = loaded.effective.clone();
+                    if !changes.is_empty() {
+                        let ev = recoup_core::Event::new(
+                            SystemClock.now_ms(),
+                            recoup_core::EventKind::ConfigReloaded { changes },
+                        );
+                        let _ = store.append(&ev, &policy);
+                    }
+                    cfg = loaded.config.clone();
+                    policy = cfg.ledger;
+                    engine.apply_config(&cfg);
+                    sched = SchedulePolicy::from_config(&cfg);
+                    engine.set_schedule(sched.clone());
+                }
+            }
+        }
+
+        let mut events = engine.tick(&sig, &balance);
+        // 无窗口模式没有过场：进入/退出阶段立即完成，否则引擎会停在 Enter。
+        let now = SystemClock.now_ms();
+        match engine.phase() {
+            Phase::Enter => {
+                engine.notify_enter_done(now);
+                events.extend(engine.drain());
+            }
+            Phase::Exit => {
+                engine.notify_exit_done(now);
+                events.extend(engine.drain());
+            }
+            _ => {}
+        }
         for e in &events {
             if let Err(err) = store.append(e, &policy) {
                 eprintln!("写事件失败: {err}");

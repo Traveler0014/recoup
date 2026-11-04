@@ -58,7 +58,13 @@
         location.hash = "idle:" + token;
       },
       hold: () => { holding = true; },
-      open: () => { holding = false; if (job) job.t0 = performance.now() - (job.close + job.trough); },
+      open: () => {
+        holding = false;
+        if (job) {
+          job.t0 = performance.now() - (job.close + job.trough);
+          requestAnimationFrame(loop);
+        }
+      },
       reset: () => { job = null; holding = false; ctx.clearRect(0, 0, canvas.width, canvas.height); }
     };
 
@@ -116,6 +122,9 @@
           if (!wasHolding) location.hash = "done:" + token;
           return; // 演完就停：下一次 blink 会重新拉起循环
         }
+        // 谷底由宿主 hold：画面已经全黑，不需要继续跑 rAF。
+        // `open()` 会重新拉起循环，所以这里停下不会卡住睁眼。
+        if (holding) return;
         requestAnimationFrame(loop);
       }
     }

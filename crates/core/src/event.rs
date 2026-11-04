@@ -15,7 +15,7 @@
 //!   周报能把「人选的理由」和「系统逼出来的理由」分开看。
 //!
 //! 契约：`EventKind::name()` 必须与 serde 的 tag 一致（`store.rs` 用它填 `kind` 列）；
-//! 事件一旦写入不得修改。参见 docs/decisions.md「机制与账本」。
+//! 事件一旦写入不得修改。参见 docs/explanation/decisions.md「机制与账本」。
 
 use serde::{Deserialize, Serialize};
 

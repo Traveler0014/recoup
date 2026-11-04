@@ -15,7 +15,7 @@
 //! - `:memory:` 是单测默认：账本与存储的行为不该依赖磁盘。
 //!
 //! 契约：`append()` 必须按时间非递减顺序调用（调用方保证；`events()` 回读时
-//! 按 `at_ms, id` 排序）。`rebuild_derived()` 幂等。参见 docs/decisions.md。
+//! 按 `at_ms, id` 排序）。`rebuild_derived()` 幂等。参见 docs/explanation/decisions.md。
 
 use std::path::Path;
 
@@ -195,6 +195,11 @@ impl Store {
     }
 
     fn init(conn: Connection) -> Result<Self> {
+        // 并发：selftest / report 可能在 gui 运行时打开同一个库。
+        // WAL 让读写不互相阻塞，busy_timeout 避免瞬时 SQLITE_BUSY 直接失败。
+        // 内存库不支持 WAL，失败时忽略（`:memory:` 只用于测试）。
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+        let _ = conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
     }
@@ -256,6 +261,16 @@ impl Store {
              DROP TABLE IF EXISTS __selftest;",
         )?;
         Ok(())
+    }
+
+    /// 某个时刻之后的累计水量（毫升）。
+    pub fn water_ml_since(&self, since_ms: i64) -> Result<f64> {
+        let v: f64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(ml), 0) FROM hydration WHERE at_ms >= ?1",
+            params![since_ms],
+            |r| r.get(0),
+        )?;
+        Ok(v)
     }
 
     /// 被抑制的次数（自检与周报用）。

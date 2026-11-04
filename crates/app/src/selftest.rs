@@ -64,11 +64,7 @@ pub fn run(args: &[String]) {
     // 展示给用户的路径统一成 Windows 风格（功能无关，纯粹是别让人看着别扭）
     println!(
         "  data_dir    {}",
-        dir.display()
-            .to_string()
-            .replace('/', "\\")
-            .to_string()
-            .replace('/', "\\")
+        dir.display().to_string().replace('/', "\\")
     );
     match std::fs::create_dir_all(&dir) {
         Ok(()) => {}

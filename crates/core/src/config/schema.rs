@@ -13,7 +13,7 @@
 //!   类型化构建不需要 Option 到处兜，`config check` 也能完整打印。
 //!
 //! 契约：`ROOT` 里的路径与 `Config` 字段一一对应（validate 与 render 都按它走）。
-//! 参见 docs/THEME-AND-CONFIG.md §5、docs/decisions.md「主题与配置」。
+//! 参见 docs/reference/config.md、docs/explanation/decisions.md「主题与配置」。
 
 use super::Value;
 
@@ -195,8 +195,8 @@ static GENERAL: &[(&str, &Node)] = &[
         "autostart",
         &Node::Leaf {
             kind: Kind::Bool,
-            default: d_true,
-            doc: "开机自启（需重启生效）",
+            default: d_false,
+            doc: "开机自启（默认关；gui 启动时写 HKCU Run，立即生效）",
         },
     ),
     (
@@ -476,14 +476,6 @@ static INTERACTION: &[(&str, &Node)] = &[
         },
     ),
     (
-        "skip_reason",
-        &Node::Leaf {
-            kind: Kind::Str,
-            default: || Value::Str("always".into()),
-            doc: "always / off / after:N —— 何时要求选理由",
-        },
-    ),
-    (
         "reasons",
         &Node::Leaf {
             kind: Kind::StrList,
@@ -686,7 +678,7 @@ static TRANSITION_CFG: &[(&str, &Node)] = &[
         &Node::Leaf {
             kind: Kind::Bool,
             default: d_true,
-            doc: "是否启用过场层（关掉 = 完全不建常驻层：0 内存、无眨眼）",
+            doc: "是否创建常驻过场层（关掉 = 无眨眼；覆盖层仍在）",
         },
     ),
     (

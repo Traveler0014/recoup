@@ -11,7 +11,7 @@
 //! - 步长可配：粗步长看趋势，细步长看边界。
 //!
 //! 契约：`replay` 不读写任何全局状态；`format_timeline` 的输出可直接贴进报告。
-//! 参见 docs/m0-plan.md §3（S3）。
+//! 参见 docs/explanation/break-lifecycle.md。
 
 use crate::clock::{Millis, VirtualClock};
 use crate::event::Event;

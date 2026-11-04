@@ -17,7 +17,7 @@
 //!   自适应那条路只降不升。
 //!
 //! 契约：`InputSnapshot` 由调用方（S4）填；`due` 不得修改任何参数。
-//! 参见 docs/decisions.md、docs/m0-plan.md §3（S3）。
+//! 参见 docs/explanation/decisions.md、docs/explanation/break-lifecycle.md。
 
 use serde::{Deserialize, Serialize};
 
@@ -305,6 +305,23 @@ mod tests {
             debt_over_ms: None,
             natural_pause: false,
         }
+    }
+
+    #[test]
+    fn short_still_triggers_when_micro_keeps_unrested_low() {
+        // 微休息会把 unrested_s 清零，但不清 current_streak_s。
+        // 因此 short 的 work_continuous 仍然能到达阈值。
+        let p = policy_three();
+        let b = Balance {
+            unrested_s: 0,
+            current_streak_s: 50 * 60,
+            debt_s: 0,
+            ..Balance::default()
+        };
+        let snap = InputSnapshot::at(60 * MIN);
+        let d = due(&b, &snap, &p).expect("应该触发 short");
+        assert_eq!(d.tier, Tier::Short);
+        assert_eq!(d.trigger, Trigger::WorkContinuous);
     }
 
     #[test]

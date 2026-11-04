@@ -18,7 +18,7 @@
 //!
 //! 契约：`tick` 与各 `intent_*` 只往内部 outbox 写事件；调用方用 `drain()` 取走并
 //! 落库（顺序即 `at_ms` 非递减）。引擎不做裁决之外的 IO。
-//! 参见 docs/decisions.md「调度与自适应」「离席验证」、docs/m0-plan.md §3（S4）。
+//! 参见 docs/explanation/decisions.md「调度与自适应」「离席验证」、docs/explanation/break-lifecycle.md。
 
 use crate::clock::Millis;
 use crate::config::Config;
@@ -120,6 +120,8 @@ pub struct EngineConfig {
     pub natural_pause_max_ms: i64,
     /// 哪些抑制原因生效（来自 `[inputs].suppress`）。
     pub suppress: Vec<String>,
+    /// 哪些强信号生效（来自 `[inputs].away`）。
+    pub away: Vec<String>,
 }
 
 impl EngineConfig {
@@ -135,6 +137,7 @@ impl EngineConfig {
             postpone_max: cfg.interaction.postpone_max.max(0) as u32,
             natural_pause_max_ms: cfg.inputs.idle_threshold_ms,
             suppress: cfg.inputs.suppress.clone(),
+            away: cfg.inputs.away.clone(),
         }
     }
 }
@@ -150,6 +153,8 @@ pub struct Engine {
     postpone_used: u32,
     /// 上一次采样看到的抑制原因（用于只在"进入"时留痕一次）。
     suppression: Option<&'static str>,
+    /// 上一次 tick 看到的最后输入时刻（退出时算 SessionClosed 的 idle 时长）。
+    last_input_at_ms: Millis,
     /// 抑制态结束的时刻（退出后要有一段 grace）。
     suppression_ended_at_ms: Option<Millis>,
     user_paused: bool,
@@ -168,6 +173,7 @@ impl Engine {
             deferred_until_ms: None,
             postpone_used: 0,
             suppression: None,
+            last_input_at_ms: 0,
             suppression_ended_at_ms: None,
             user_paused: false,
             out: Vec::new(),
@@ -218,6 +224,72 @@ impl Engine {
         self.user_paused
     }
 
+    /// 热更新引擎参数（间隔、阈值、抑制原因等）。运行中的休息不受影响：
+    /// 已开始的这次休息按开始时的事实走完。
+    pub fn apply_config(&mut self, cfg: &Config) {
+        self.cfg = EngineConfig::from_config(cfg);
+    }
+
+    /// 热更新调度策略（自适应的缩放系数也在这里换）。
+    pub fn set_schedule(&mut self, sched: SchedulePolicy) {
+        self.sched = sched;
+    }
+
+    /// 进程退出前的收尾：把进行中的休息与工作会话写成事件，避免留下"开了头没有尾"的记录。
+    /// 返回的事件由调用方落库。
+    pub fn shutdown(&mut self, now: Millis) {
+        if let Some(r) = self.running.take() {
+            if r.phase == Phase::Rest {
+                self.out.push(Event::new(
+                    now,
+                    EventKind::BreakRestEnded {
+                        break_id: r.id.clone(),
+                    },
+                ));
+            }
+            let outcome = if r.rest_ms >= r.min_ms {
+                Outcome::Done
+            } else {
+                Outcome::Partial
+            };
+            let confidence = if r.away_ms > 0 {
+                Confidence::High
+            } else {
+                Confidence::Medium
+            };
+            self.out.push(Event::new(
+                now,
+                EventKind::BreakSettled {
+                    break_id: r.id,
+                    tier: r.tier,
+                    outcome,
+                    actual_s: r.rest_ms / 1000,
+                    away_s: r.away_ms / 1000,
+                    idle_s: r.idle_ms / 1000,
+                    confidence,
+                },
+            ));
+        }
+        if let Some(sess) = self.session.take() {
+            let after_idle_s = (now - self.last_input_at_ms).max(0) / 1000;
+            self.out.push(Event::new(
+                now,
+                EventKind::WorkEnded {
+                    session_id: sess.id.clone(),
+                },
+            ));
+            self.out.push(Event::new(
+                now,
+                EventKind::SessionClosed {
+                    session_id: sess.id,
+                    after_idle_s,
+                },
+            ));
+        }
+        self.deferred_until_ms = None;
+        self.postpone_used = 0;
+    }
+
     /// 当前抑制原因（托盘图标/selftest 用）。
     pub fn suppression(&self) -> Option<&'static str> {
         self.suppression
@@ -244,8 +316,12 @@ impl Engine {
     pub fn tick(&mut self, sig: &dyn Signals, balance: &Balance) -> Vec<Event> {
         let now = sig.now_ms();
         let last_input = sig.last_input_at_ms();
-        let strong_away = sig.session_locked() || sig.display_off();
-        let idle_away = !strong_away && sig.idle_s() * 1000 >= self.cfg.idle_threshold_ms;
+        self.last_input_at_ms = last_input;
+        let has = |name: &str| self.cfg.away.iter().any(|s| s == name);
+        let strong_away = (has("session_locked") && sig.session_locked())
+            || (has("display_off") && sig.display_off());
+        let idle_away =
+            has("idle") && !strong_away && sig.idle_s() * 1000 >= self.cfg.idle_threshold_ms;
 
         // 抑制态：全屏/演示/用户暂停。只在"进入"时留痕一次。
         let sup = if self.user_paused {
@@ -383,6 +459,12 @@ impl Engine {
         } else {
             Outcome::Partial
         };
+        // 置信度由证据决定：只有强证据（away）才是 high；纯 idle 是 medium。
+        let confidence = if r.away_ms > 0 {
+            Confidence::High
+        } else {
+            Confidence::Medium
+        };
         self.out.push(Event::new(
             now,
             EventKind::BreakSettled {
@@ -392,7 +474,7 @@ impl Engine {
                 actual_s: r.rest_ms / 1000,
                 away_s: r.away_ms / 1000,
                 idle_s: r.idle_ms / 1000,
-                confidence: Confidence::High,
+                confidence,
             },
         ));
         self.deferred_until_ms = None;
@@ -622,7 +704,7 @@ impl Engine {
         sig: &dyn Signals,
         now: Millis,
         strong_away: bool,
-        idle_away: bool,
+        _idle_away: bool,
     ) {
         let (delta, phase, done) = {
             let r = self.running.as_ref().expect("checked");
@@ -632,17 +714,19 @@ impl Engine {
         if let Some(r) = self.running.as_mut() {
             r.last_tick_ms = now;
             if phase == Phase::Rest {
-                let away_now = strong_away || idle_away;
-                let idle_now = !away_now && sig.idle_s() * 1000 >= self.cfg.break_idle_threshold_ms;
-                // `enforce = away` 的层：人回到键鼠前就暂停计时（"这不算休息"）。
-                let at_keyboard = !away_now && !idle_now;
+                // 证据分级必须在这里落地：
+                // - 强证据（锁屏/熄屏）记 away；
+                // - 屏幕亮着但输入停了记 idle（半额信用）；
+                // - 人在键鼠前：away 层暂停计时，其余层照常计时但拿不到任何信用。
+                let idle_now =
+                    !strong_away && sig.idle_s() * 1000 >= self.cfg.break_idle_threshold_ms;
+                let at_keyboard = !strong_away && !idle_now;
                 r.paused = r.enforce == Enforce::Away && at_keyboard;
                 r.pause_reason = if r.paused { Some("at_keyboard") } else { None };
                 if !r.paused {
                     r.rest_ms += delta;
                 }
-                if away_now {
-                    // 离席优先：同一段时间不再计入 idle（区间必须互斥）
+                if strong_away {
                     r.away_ms += delta;
                 } else if idle_now {
                     r.idle_ms += delta;

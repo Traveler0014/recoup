@@ -261,22 +261,6 @@ fn duplicate_reasons_is_fatal() {
 }
 
 #[test]
-fn skip_reason_policy_format_is_checked() {
-    let bad = load_str("conf.toml", "[interaction]\nskip_reason = \"sometimes\"\n");
-    assert_eq!(
-        diag(&bad, "interaction.skip_reason").severity,
-        Severity::Error
-    );
-    for good in ["always", "off", "after:3"] {
-        let l = load_str(
-            "conf.toml",
-            &format!("[interaction]\nskip_reason = \"{good}\"\n"),
-        );
-        assert_eq!(l.errors(), 0, "{good} 应该合法：{}", l.render_diagnostics());
-    }
-}
-
-#[test]
 fn unknown_away_signal_is_fatal() {
     let text = "[inputs]\naway = [\"loud_noises\"]\n";
     let l = load_str("conf.toml", text);

@@ -25,6 +25,7 @@ mod watch;
 use std::path::{Path, PathBuf};
 
 use recoup_core::config::{self, Severity};
+use recoup_core::Clock;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -52,15 +53,14 @@ fn main() {
                 .unwrap_or(15);
             let fill = args.iter().any(|a| a == "--fill");
             let facts = args.iter().any(|a| a == "--facts");
-            shell::preview(kind, seconds, fill, facts);
+            let loaded = config::load_file(&config_path(&args));
+            shell::preview(loaded.config, kind, seconds, fill, facts);
             0
         }
         Some("report") => report_cmd(&args[1..]),
+        Some("water") => water_cmd(&args[1..]),
         Some("replay") => replay_cmd(&args[1..]),
-        Some("run") => {
-            run::run(&args[1..]);
-            0
-        }
+        Some("run") => run::run(&args[1..]),
         Some("watch") => {
             watch::run(&args[1..]);
             0
@@ -93,9 +93,9 @@ fn main() {
             let path = config_path(&args);
             let loaded = config::load_file(&path);
             if args.iter().any(|a| a == "--kill-mid-blink") {
-                shell::iris_fault_bench(out, false);
+                shell::iris_fault_bench(out, false, loaded.config);
             } else if args.iter().any(|a| a == "--stall") {
-                shell::iris_fault_bench(out, true);
+                shell::iris_fault_bench(out, true, loaded.config);
             } else {
                 let with_layer = !args
                     .iter()
@@ -105,10 +105,7 @@ fn main() {
             0
         }
         #[cfg(windows)]
-        Some("gui") => {
-            gui_cmd(&args[1..]);
-            0
-        }
+        Some("gui") => gui_cmd(&args[1..]),
         Some("--help") | Some("-h") | None => {
             usage();
             0
@@ -131,7 +128,8 @@ fn usage() {
          \x20 recoup config check [--strict] [--dump-effective] [--config PATH]\n\
          \x20 recoup config init  [--config PATH]  生成带注释的默认配置\n\
          \x20 recoup report [--json] [--config PATH]  周报：按模式分段 + A1/A2/A3 判定 + 数据质量\n\
-         \x20 recoup replay [--demo] [--hours N] [--config PATH]\n\
+         \x20 recoup water [--ml N] [--config PATH]   记一笔喝水（默认 250 ml）\n\
+         \x20 recoup replay [--demo] [--hours N] [--config PATH]  回放事件时间线\n\
          \x20 recoup run [--config PATH]          无窗口跑一天（先把采集层验证掉）\n\
          \x20 recoup watch [--config PATH]        信号实时流（按一次 Win+L 就能验锁屏链路）\n\
          \x20 recoup gui   [--config PATH]        窗口 + 托盘 + 全局按键（Windows）\n\
@@ -257,6 +255,51 @@ fn report_cmd(args: &[String]) -> i32 {
     0
 }
 
+/// `recoup water [--ml N]`：记一笔喝水，并打印今天的累计。
+fn water_cmd(args: &[String]) -> i32 {
+    use recoup_core::event::{Event, EventKind};
+    let path = config_path(args);
+    let loaded = config::load_file(&path);
+    let dir = expand_home(&loaded.config.general.data_dir);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("建目录失败 {}: {e}", dir.display());
+        return 2;
+    }
+    let mut store = match recoup_core::Store::open(dir.join("recoup.sqlite")) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("打开数据库失败: {e}");
+            return 2;
+        }
+    };
+    let ml: f64 = args
+        .iter()
+        .position(|a| a == "--ml")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(250.0);
+    let now = recoup_core::SystemClock.now_ms();
+    let ev = Event::new(now, EventKind::Hydration { ml });
+    if let Err(e) = store.append(&ev, &loaded.config.ledger) {
+        eprintln!("写事件失败: {e}");
+        return 2;
+    }
+    let start = day_start_ms(now, loaded.config.ledger.utc_offset_min);
+    let total = store.water_ml_since(start).unwrap_or(ml);
+    println!(
+        "已记录 {ml:.0} ml；今天累计 {total:.0} ml（{:.1} 杯，按 250 ml/杯）",
+        total / 250.0
+    );
+    0
+}
+
+/// 本地日起点（毫秒）。
+fn day_start_ms(now_ms: i64, utc_offset_min: i32) -> i64 {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let off = i64::from(utc_offset_min) * 60 * 1000;
+    ((now_ms + off).div_euclid(DAY)) * DAY - off
+}
+
 fn replay_cmd(args: &[String]) -> i32 {
     use recoup_core::event::{Event, EventKind};
     use recoup_core::schedule::SchedulePolicy;
@@ -286,8 +329,9 @@ fn replay_cmd(args: &[String]) -> i32 {
     };
     println!("# 假设：{:?}（--assume done|skip|away）", assume);
 
-    // `--demo`：脚本化的一天（09:00 开始工作，中间只有两次计划内休息）。
-    let t0 = 1_700_000_000_000i64;
+    // `--demo`：脚本化的一天；否则读真实事件流。
+    let demo_t0 = 1_700_000_000_000i64;
+    let mut t0 = demo_t0;
     let events: Vec<Event> = if demo {
         vec![
             Event::new(
@@ -331,7 +375,33 @@ fn replay_cmd(args: &[String]) -> i32 {
             ),
         ]
     } else {
-        Vec::new()
+        let dir = expand_home(&loaded.config.general.data_dir);
+        let db = dir.join("recoup.sqlite");
+        let store = match recoup_core::Store::open(&db) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("打开数据库失败 {}: {e}", db.display());
+                return 2;
+            }
+        };
+        let mut ev = match store.events() {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("读事件失败: {e}");
+                return 2;
+            }
+        };
+        if ev.is_empty() {
+            eprintln!(
+                "库里没有事件（{}）。先用 recoup run 或 gui 采一段时间。",
+                db.display()
+            );
+            return 2;
+        }
+        t0 = ev.first().map(|e| e.at_ms).unwrap_or(demo_t0);
+        let end = t0 + hours * 60 * MIN;
+        ev.retain(|e| e.at_ms <= end);
+        ev
     };
 
     let opts = ReplayOptions {
@@ -348,16 +418,72 @@ fn replay_cmd(args: &[String]) -> i32 {
 }
 
 #[cfg(windows)]
-fn gui_cmd(args: &[String]) {
+fn gui_cmd(args: &[String]) -> i32 {
     let path = config_path(args);
     let loaded = config::load_file(&path);
-    let dir = expand_home(&loaded.config.general.data_dir);
+    if loaded.has_errors() {
+        eprintln!("配置有错误，先修：");
+        eprintln!("{}", loaded.render_diagnostics());
+        return 2;
+    }
+    let cfg = loaded.config.clone();
+    let dir = expand_home(&cfg.general.data_dir);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("建目录失败 {}: {e}", dir.display());
-        return;
+        return 2;
     }
+    sync_autostart(cfg.general.autostart);
     println!("启动窗口/托盘模式（Ctrl+C 结束）。config={}", loaded.origin);
-    shell::run(loaded.config.clone(), dir.join("recoup.sqlite"));
+    shell::run(cfg, dir.join("recoup.sqlite"), path);
+    0
+}
+
+/// 写入或删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Recoup`。
+/// 只在 `gui` 启动时调用；`autostart = true` 才写，`false` 会删除旧值。
+#[cfg(windows)]
+fn sync_autostart(enabled: bool) {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_SET_VALUE, REG_SZ,
+    };
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let Some(exe) = exe.to_str() else { return };
+    let value = HSTRING::from(format!("\"{exe}\" gui"));
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            Some(0),
+            KEY_SET_VALUE,
+            &mut key,
+        )
+        .is_err()
+        {
+            return;
+        }
+        if enabled {
+            // HSTRING::len() 返回 UTF-16 字节数（不含结尾 0）。
+            let bytes = value.len() + 2;
+            let _ = RegSetValueExW(
+                key,
+                w!("Recoup"),
+                Some(0),
+                REG_SZ,
+                Some(std::slice::from_raw_parts(
+                    value.as_ptr() as *const u8,
+                    bytes,
+                )),
+            );
+        } else {
+            let _ = RegDeleteValueW(key, w!("Recoup"));
+        }
+        let _ = RegCloseKey(key);
+    }
 }
 
 /// `~` 展开（配置里的 `data_dir`）。

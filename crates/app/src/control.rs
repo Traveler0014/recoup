@@ -43,6 +43,8 @@ pub struct BarState {
     pub h: i32,
     /// `Some(alpha)` = 这一帧是"纯色压暗面"（dim 主题），alpha 由它决定。
     pub veil_alpha: Option<u8>,
+    /// HUD 的整窗 alpha（来自 `[hud].opacity`）。条与 dim 面不用它。
+    pub hud_alpha: Option<u8>,
 }
 
 struct Shared {
@@ -109,6 +111,7 @@ impl ControlPlane {
                 w,
                 h,
                 veil_alpha: None,
+                hud_alpha: None,
             };
         }
         self.notify();
@@ -132,18 +135,34 @@ impl ControlPlane {
                 w: cover.w as i32,
                 h: cover.h as i32,
                 veil_alpha: Some(a),
+                hud_alpha: None,
             };
         }
         self.notify();
     }
 
     /// 角落 HUD（默认只在休息期间显示）。
-    pub fn show_hud(&self, mon: &MonitorInfo, text: impl Into<String>, frac: f32) {
+    pub fn show_hud(
+        &self,
+        mon: &MonitorInfo,
+        text: impl Into<String>,
+        frac: f32,
+        corner: &str,
+        opacity: f64,
+    ) {
         let w = (420.0 * mon.scale_or_one()).round() as i32;
         let h = (32.0 * mon.scale_or_one()).round() as i32;
         let margin = (24.0 * mon.scale_or_one()).round() as i32;
-        let x = mon.x + mon.w as i32 - w - margin;
-        let y = mon.y + mon.h as i32 - h - margin;
+        let (x, y) = match corner {
+            "bottom-left" => (mon.x + margin, mon.y + mon.h as i32 - h - margin),
+            "top-right" => (mon.x + mon.w as i32 - w - margin, mon.y + margin),
+            "top-left" => (mon.x + margin, mon.y + margin),
+            _ => (
+                mon.x + mon.w as i32 - w - margin,
+                mon.y + mon.h as i32 - h - margin,
+            ),
+        };
+        let alpha = (opacity.clamp(0.05, 1.0) * 255.0).round() as u8;
         if let Ok(mut s) = self.shared.state.lock() {
             *s = BarState {
                 visible: true,
@@ -155,6 +174,7 @@ impl ControlPlane {
                 w,
                 h,
                 veil_alpha: None,
+                hud_alpha: Some(alpha),
             };
         }
         self.notify();
@@ -269,9 +289,9 @@ fn run_window(
         let Some(shared) = shared.as_ref() else {
             return;
         };
-        let (visible, x, y, w, h, veil) = {
+        let (visible, x, y, w, h, veil, hud_alpha) = {
             let Ok(s) = shared.state.lock() else { return };
-            (s.visible, s.x, s.y, s.w, s.h, s.veil_alpha)
+            (s.visible, s.x, s.y, s.w, s.h, s.veil_alpha, s.hud_alpha)
         };
         if !visible {
             let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
@@ -291,7 +311,7 @@ fn run_window(
         let alpha = match veil {
             Some(a) => a,
             None if shared.fill => 255,
-            None => 210,
+            None => hud_alpha.unwrap_or(210),
         };
         let _ = SetLayeredWindowAttributes(
             hwnd,
@@ -408,7 +428,7 @@ fn paint_bar(
             OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY,
-            FF_MODERN.0 as u32 | 0,
+            FF_MODERN.0 as u32,
             windows::core::w!("Maple Mono CN"),
         );
         let old = SelectObject(hdc, HGDIOBJ(font.0));

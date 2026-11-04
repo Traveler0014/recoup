@@ -2,7 +2,7 @@
 //!
 //! 为什么单独放一个集成测试：A1/A2/A3 是**行为口径**，不是实现细节。
 //! 它们必须能被一行 `cargo test` 复核，而不是靠读代码相信。
-//! 口径见 docs/m0-plan.md §2 与 docs/decisions.md。
+//! 口径见 docs/explanation/break-lifecycle.md 与 docs/explanation/decisions.md。
 //!
 //! 这里只用 `recoup-core` 的公开 API——如果哪天有人把不变量挪进私有路径，
 //! 这些测试会先碎。

@@ -12,7 +12,7 @@
 //!
 //! 契约：`decide` 只回答"这一刻该做什么"，不产生副作用；调用方按结果
 //! `Stay`（继续休息）/`Extend`（继续黑）/`Open`（开始舒张）/`Degrade`（降级）。
-//! 参见 docs/decisions.md「主题与配置」、BRIEF §6。
+//! 参见 docs/explanation/decisions.md「主题与配置」、docs/explanation/design.md。
 
 use serde::{Deserialize, Serialize};
 

@@ -10,7 +10,7 @@
 //!   维护者拿它复现——比截图强。
 //!
 //! 契约：`default_config_toml()` 的输出重新喂给 `load_str` 必须是 0 error、0 warning。
-//! 参见 docs/THEME-AND-CONFIG.md §5。
+//! 参见 docs/reference/config.md。
 
 use std::collections::BTreeMap;
 

@@ -485,3 +485,72 @@ impl Engine {
         self.drain()
     }
 }
+
+#[test]
+fn idle_only_rest_is_medium_confidence_and_has_no_away() {
+    // 短休息，人没锁屏、只是手停了：证据是 idle，不是 away。
+    let mut s = Fake::new(T0);
+    let bal = Balance {
+        unrested_s: 50 * MINUTE,
+        current_streak_s: 50 * MINUTE,
+        ..Balance::default()
+    };
+    let mut e = armed(&mut s, &bal);
+    let _ = e.tick(&s, &bal);
+    s.advance(20 * 1000);
+    let _ = e.tick(&s, &bal);
+    s.advance(1_000);
+    e.notify_enter_done(s.now);
+    for _ in 0..18 {
+        s.idle_for(5_000);
+        let _ = e.tick(&s, &bal);
+    }
+    let ev = e.notify_and_drain(s.now);
+    let settled = ev
+        .iter()
+        .find(|x| x.kind.name() == "break_settled")
+        .expect("应该有结算事件");
+    match &settled.kind {
+        EventKind::BreakSettled {
+            away_s,
+            idle_s,
+            confidence,
+            ..
+        } => {
+            assert_eq!(*away_s, 0, "没有强证据就一秒 away 都不能记");
+            assert!(*idle_s >= 80, "静止时间记在 idle：{idle_s}");
+            assert_eq!(*confidence, Confidence::Medium, "纯 idle 是 medium");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn shutdown_settles_the_running_break_and_closes_the_session() {
+    let mut s = Fake::new(T0);
+    let bal = Balance {
+        unrested_s: 50 * MINUTE,
+        current_streak_s: 50 * MINUTE,
+        ..Balance::default()
+    };
+    let mut e = armed(&mut s, &bal);
+    let _ = e.tick(&s, &bal);
+    s.advance(20 * 1000);
+    let _ = e.tick(&s, &bal);
+    s.advance(1_000);
+    e.notify_enter_done(s.now);
+    s.advance(5_000);
+    let _ = e.tick(&s, &bal);
+
+    e.shutdown(s.now);
+    let ev = e.drain();
+    assert!(
+        ev.iter().any(|x| x.kind.name() == "break_settled"),
+        "退出时进行中的休息必须结算"
+    );
+    assert!(
+        ev.iter().any(|x| x.kind.name() == "session_closed"),
+        "退出时必须关闭会话"
+    );
+    assert_eq!(e.phase(), Phase::Idle);
+}
