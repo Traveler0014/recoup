@@ -21,6 +21,7 @@ pub mod layout;
 pub mod ledger;
 pub mod overlay;
 pub mod policy;
+pub mod recover;
 pub mod replay;
 pub mod report;
 pub mod schedule;

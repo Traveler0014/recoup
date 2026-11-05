@@ -45,8 +45,19 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
 
+    // 上一次进程没正常退出时，把半截会话/休息收尾；否则账本会把关机的那段
+    // 时间整段记成工作（现场出现过 1315 小时）。
+    if let Ok(events) = store.events() {
+        for ev in recoup_core::recover::close_dangling(&events) {
+            if let Err(e) = store.append(&ev, &policy) {
+                eprintln!("补写收尾事件失败: {e}");
+            }
+        }
+    }
+
     let mut sched = SchedulePolicy::from_config(&cfg);
     let mut engine = Engine::new(&cfg, sched.clone());
+    engine.set_run_token(SystemClock.now_ms());
     let mut effective = loaded.effective.clone();
     let sig = WinSignals::new();
     let clock = SystemClock;

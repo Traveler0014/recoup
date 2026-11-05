@@ -27,6 +27,13 @@ pub struct ForegroundInfo {
     pub monitor: PhysRect,
     /// QUNS 是否报"演示态"（辅助信号）。
     pub presentation_mode: bool,
+    /// 窗口有标题栏/边框，或处于最大化，或它本身就是桌面/任务栏这类 shell 窗口。
+    ///
+    /// 为什么需要它：`GetWindowRect` 对"最大化"的窗口也会盖满显示器，桌面窗口
+    /// （`Progman`/`WorkerW`）同样如此。只看矩形的话，点一下桌面、或者在一个
+    /// 最大化的终端里打字，都会被判成"全屏看视频"——提醒于是被无限期抑制。
+    /// 现场数据里两天记了 49 次 `fullscreen`，密集时每分钟一次。
+    pub framed: bool,
 }
 
 impl ForegroundInfo {
@@ -48,7 +55,7 @@ pub fn is_suppressed(info: &ForegroundInfo, our_pid: u32) -> Option<&'static str
         // 我们自己的窗口（预告条/HUD/过场层/休息页）永远不算抑制。
         return None;
     }
-    if info.covers_monitor() {
+    if info.covers_monitor() && !info.framed {
         return Some("fullscreen");
     }
     if info.presentation_mode {
@@ -84,6 +91,7 @@ mod tests {
             rect: full(),
             monitor: mon(),
             presentation_mode: false,
+            framed: false,
         };
         assert_eq!(
             is_suppressed(&ours, 4242),
@@ -105,6 +113,7 @@ mod tests {
             rect: full(),
             monitor: mon(),
             presentation_mode: false,
+            framed: false,
         };
         assert_eq!(is_suppressed(&other, 4242), Some("fullscreen"));
     }
@@ -121,6 +130,7 @@ mod tests {
             },
             monitor: mon(),
             presentation_mode: false,
+            framed: false,
         };
         assert_eq!(is_suppressed(&windowed, 4242), None);
         // 最大化但不是全屏（任务栏露一点）
@@ -152,8 +162,23 @@ mod tests {
             },
             monitor: mon(),
             presentation_mode: true,
+            framed: true,
         };
         assert_eq!(is_suppressed(&demo, 4242), Some("presentation"));
+    }
+
+    #[test]
+    fn a_maximized_or_framed_window_is_not_fullscreen() {
+        // 最大化窗口与桌面窗口的矩形同样盖满显示器。若只看矩形，
+        // 点一下桌面或在一个最大化的终端里打字就会把提醒无限期抑制掉。
+        let maximized = ForegroundInfo {
+            pid: 7,
+            rect: full(),
+            monitor: mon(),
+            presentation_mode: false,
+            framed: true,
+        };
+        assert_eq!(is_suppressed(&maximized, 4242), None);
     }
 
     #[test]
@@ -169,6 +194,7 @@ mod tests {
             rect: second,
             monitor: second,
             presentation_mode: false,
+            framed: false,
         };
         assert_eq!(is_suppressed(&other, 4242), Some("fullscreen"));
     }

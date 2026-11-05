@@ -448,8 +448,11 @@ fn skip_requires_a_reason_and_emergency_has_its_own() {
         other => panic!("{other:?}"),
     }
 
-    // 应急：固定常量
+    // 应急：固定常量（先等过结算冷却，再起一次）
+    s.advance(6 * 60 * 1000);
+    s.last_input = s.now - 3_000; // 手停着：长层的自然停顿闸门才放行
     e.tick(&s, &bal);
+    assert!(e.in_break(), "冷却过后应该再起一次：{:?}", e.phase());
     e.intent_emergency(s.now);
     let ev = e.drain();
     match &ev[0].kind {
@@ -491,8 +494,8 @@ fn idle_only_rest_is_medium_confidence_and_has_no_away() {
     // 短休息，人没锁屏、只是手停了：证据是 idle，不是 away。
     let mut s = Fake::new(T0);
     let bal = Balance {
-        unrested_s: 50 * MINUTE,
-        current_streak_s: 50 * MINUTE,
+        unrested_s: 50 * 60,
+        current_streak_s: 50 * 60,
         ..Balance::default()
     };
     let mut e = armed(&mut s, &bal);
@@ -529,8 +532,8 @@ fn idle_only_rest_is_medium_confidence_and_has_no_away() {
 fn shutdown_settles_the_running_break_and_closes_the_session() {
     let mut s = Fake::new(T0);
     let bal = Balance {
-        unrested_s: 50 * MINUTE,
-        current_streak_s: 50 * MINUTE,
+        unrested_s: 50 * 60,
+        current_streak_s: 50 * 60,
         ..Balance::default()
     };
     let mut e = armed(&mut s, &bal);
@@ -553,4 +556,110 @@ fn shutdown_settles_the_running_break_and_closes_the_session() {
         "退出时必须关闭会话"
     );
     assert_eq!(e.phase(), Phase::Idle);
+}
+
+#[test]
+fn a_settle_is_followed_by_a_cooldown_not_another_break() {
+    // 现场：每次休息结算后 1 秒又排下一次，五分钟内连环弹了 6 次。
+    // 原因是调用方给的账本快照还是结算之前的（`last_settled_at_ms` 还没刷新），
+    // 冷却只靠账本挡不住——引擎必须自己记一笔。
+    let mut s = Fake::new(T0);
+    let bal = overdue();
+    let mut e = armed(&mut s, &bal);
+    e.tick(&s, &bal);
+    s.advance(20 * 1000);
+    e.tick(&s, &bal);
+    s.advance(1_000);
+    e.notify_enter_done(s.now);
+    s.lock();
+    s.idle_for(6 * 60 * 1000);
+    e.tick(&s, &bal);
+    s.locked = false;
+    e.notify_exit_done(s.now);
+    e.drain();
+
+    // 结算之后立刻再 tick：旧余额仍然说"该弹了"，但不许弹。
+    s.advance(1_000);
+    let ev = e.tick(&s, &bal);
+    assert!(
+        !ev.iter().any(|x| x.kind.name() == "break_scheduled"),
+        "结算后不该立刻再排一次：{:?}",
+        ev.iter().map(|x| x.kind.name()).collect::<Vec<_>>()
+    );
+
+    // 冷却过后（5 分钟）才允许再弹。
+    s.advance(6 * 60 * 1000);
+    s.last_input = s.now - 3_000;
+    let ev = e.tick(&s, &bal);
+    assert!(
+        ev.iter().any(|x| x.kind.name() == "break_scheduled"),
+        "冷却过后应该恢复：{:?}",
+        ev.iter().map(|x| x.kind.name()).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn blocking_tiers_pause_while_the_user_is_at_the_keyboard() {
+    // 短休息是遮挡层：人在打字时，计时必须停住（否则 HUD 上"已获得休息"
+    // 会一路走到 90 秒，而信用是 0——用户看到的就是"计时很混乱"）。
+    let mut s = Fake::new(T0);
+    // 50 分钟连续在工位：短休息（遮挡 + 长按结束）被排上。
+    let bal = Balance {
+        unrested_s: 50 * 60,
+        current_streak_s: 50 * 60,
+        ..Balance::default()
+    };
+    let mut e = armed(&mut s, &bal);
+    let _ = e.tick(&s, &bal);
+    s.advance(20 * 1000);
+    e.tick(&s, &bal);
+    s.advance(1_000);
+    e.notify_enter_done(s.now);
+    assert_eq!(e.running_state().unwrap().tier, Tier::Short, "应该是短休息");
+
+    // 打字 10 秒：暂停，一秒都不计入。
+    s.advance(10 * 1000);
+    e.tick(&s, &bal);
+    let st = e.running_state().unwrap();
+    assert!(st.paused, "遮挡层在键鼠前应暂停");
+    assert_eq!(st.pause_reason, Some("at_keyboard"));
+    assert!(st.rest_ms <= 1_000, "暂停期间不计入：{}", st.rest_ms);
+
+    // 手停下来（idle ≥ break_idle_threshold）：恢复计时。
+    s.idle_for(10 * 1000);
+    e.tick(&s, &bal);
+    let st = e.running_state().unwrap();
+    assert!(!st.paused, "手停下来就恢复");
+    assert!(st.rest_ms >= 9 * 1000, "恢复后计入：{}", st.rest_ms);
+}
+
+#[test]
+fn a_blocking_break_that_never_gets_evidence_gives_up() {
+    // 人一直在打字：遮罩不能永远挂着（否则会话与离席证据全被挡住）。
+    // 在键鼠前耗掉一整个计划时长后按 partial 收工。
+    let mut s = Fake::new(T0);
+    let bal = Balance {
+        unrested_s: 50 * 60,
+        current_streak_s: 50 * 60,
+        ..Balance::default()
+    };
+    let mut e = armed(&mut s, &bal);
+    let _ = e.tick(&s, &bal);
+    s.advance(20 * 1000);
+    e.tick(&s, &bal);
+    s.advance(1_000);
+    e.notify_enter_done(s.now);
+    assert_eq!(e.running_state().unwrap().tier, Tier::Short, "应该是短休息");
+
+    for _ in 0..8 {
+        s.advance(15 * 1000);
+        e.tick(&s, &bal);
+    }
+    assert_eq!(
+        e.phase(),
+        Phase::Exit,
+        "打字耗满计划时长后应该收工，而不是一直挂着"
+    );
+    let st = e.running_state().unwrap();
+    assert_eq!(st.rest_ms, 0, "没有证据就不该有休息时长");
 }

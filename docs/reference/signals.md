@@ -16,13 +16,14 @@
 
 - 锁屏或显示器关闭：计入 `away_s`，置信度 `high`。
 - 屏幕亮着且输入停止超过 `break_idle_threshold`：计入 `idle_s`，置信度 `medium`。
-- 人在键鼠前：`enforce = away` 的层暂停计时；其他层继续计时，但拿不到信用。
+- 人在键鼠前：遮挡层（`enforce = hold_key` / `away`）暂停计时；`enforce = none` 的微休息
+  继续走完，但拿不到信用。
 
 ## 抑制信号
 
 | 原因 | 来源 | 行为 |
 |---|---|---|
-| `fullscreen` | 前台窗口覆盖整块显示器且不是本程序 | 不弹提醒，不产出离席证据，继续记账 |
+| `fullscreen` | 前台窗口覆盖整块显示器、不是本程序、且没有标题栏也没最大化 | 不弹提醒，不产出离席证据，继续记账 |
 | `busy_fullscreen` | 同上，按 `SHQueryUserNotificationState` 辅助判断 | 同上 |
 | `presentation` | `QUNS_PRESENTATION_MODE` | 同上 |
 | `user_paused` | 托盘「暂停」 | 同上 |
@@ -39,8 +40,13 @@
 | 鼠标位置 | `GetCursorPos` | 预告条出现在鼠标所在屏 |
 | 前台窗口矩形 | `GetForegroundWindow`、`GetWindowRect` | 判断全屏 |
 | 窗口所属进程 | `GetWindowThreadProcessId` | 排除本程序自己的窗口 |
+| 窗口是否最大化 | `IsZoomed`、`IsIconic` | 最大化窗口的矩形也盖满显示器，它不是全屏应用 |
+| 窗口是否有标题栏 | `GetWindowLongW(GWL_STYLE) & WS_CAPTION` | 同上：有边框的窗口不是全屏 |
+| 窗口类名 | `GetClassNameW` | 桌面与任务栏（`Progman`、`WorkerW`、`Shell_TrayWnd`）不算全屏 |
 
 排除本程序很重要：过场层本身是跨屏置顶全屏窗口。不排除的话，第一次休息后会永久自我抑制。
+排除最大化窗口同样重要：点一下桌面、或在最大化的终端里打字，矩形都盖满显示器；
+只看矩形会把提醒无限期抑制掉（现场数据里出现过每分钟一次的抖动）。
 
 ## 键盘
 

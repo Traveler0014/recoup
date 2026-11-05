@@ -114,8 +114,13 @@ due(balance, snapshot, schedule_policy) -> Option<DueDecision>
 | 未锁屏，idle ≥ `break_idle_threshold`（默认 8 秒） | `idle_ms` | medium |
 | 以上都不满足 | 无证据 | — |
 
-`enforce = away` 的层在「无证据」时暂停计时，HUD 显示「你在键鼠前，这不算休息」。
-其他层继续计时，但因为没有任何证据，结算信用为 0。
+遮挡层（`enforce = hold_key` 或 `away`）在「无证据」时**暂停计时**，HUD 显示
+「在键鼠前，不计入」。`enforce = none`（微休息）继续走完计划时长——它本来就只是压暗
+屏幕、不阻拦，停在那儿不走反而挡住视线。
+
+暂停的同时累计「人在键鼠前」的时长：耗满一整个 `duration` 仍没有任何证据时，
+按 `partial` 收工（信用 0）。不这么做，一块拿不到证据的遮罩会永远挂着，
+把会话边界和离席证据一起挡在外面。
 
 过场阶段（`Enter`、`Exit`）不计入休息时长。
 

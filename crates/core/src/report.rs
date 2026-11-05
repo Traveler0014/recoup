@@ -154,25 +154,51 @@ fn segments_of(events: &[Event], initial: bool) -> Vec<(Mode, Millis, Millis)> {
 fn metrics_of(events: &[Event], policy: &LedgerPolicy, from: Millis, to: Millis) -> Metrics {
     let mut m = Metrics::default();
 
+    // 死区间：两条事件之间的间隔超过账本上限（关机、休眠、进程被杀）。
+    // 那段时间没有任何证据，不能算进「债 > 0 的时长」——否则一次 55 天的关机
+    // 会把报告写成"欠了 1334 小时"。
+    let dead: Vec<(Millis, Millis)> = {
+        let cap = policy.max_work_span_s.max(0) * 1000;
+        let mut v = Vec::new();
+        if cap > 0 {
+            for w in events.windows(2) {
+                if w[1].at_ms - w[0].at_ms > cap {
+                    v.push((w[0].at_ms, w[1].at_ms));
+                }
+            }
+        }
+        v
+    };
+    let in_dead = |t: Millis| dead.iter().any(|(a, b)| t >= *a && t < *b);
+
     // 债：固定步长取样（reduce 是纯的）
     let step = 5 * MIN;
     let mut prev_debt = 0i64;
     let mut prev_away = 0i64;
+    // 跨天会把当天计数与债清零（`carry_over = false`）。那不是"还清了"，
+    // 不能算进 A1 的"债被清空"——否则每天零点都会记一次无离席的清空。
+    // 注意：账本是在**处理事件**时跨天的，所以比较的是"最后一条已处理事件所在的本地日"，
+    // 不是取样时刻所在的日（凌晨后的第一个事件才会触发跨天）。
+    let off = i64::from(policy.utc_offset_min) * 60 * 1000;
+    let day_of = |t: Millis| (t + off).div_euclid(crate::clock::DAY);
+    let mut prev_day = day_of(from);
     let mut t = from;
     while t <= to + step {
         let clock = VirtualClock::new(t);
         let upto: Vec<Event> = events.iter().filter(|e| e.at_ms <= t).cloned().collect();
         let bal = reduce(&upto, policy, &clock);
-        if bal.debt_s > 0 {
+        if bal.debt_s > 0 && !in_dead(t) {
             m.debt_positive_ms += step.min(to - t + 1).max(0);
         }
         m.debt_peak_s = m.debt_peak_s.max(bal.debt_s);
-        if prev_debt > 0 && bal.debt_s == 0 {
+        let day = upto.last().map(|e| day_of(e.at_ms)).unwrap_or(day_of(t));
+        if prev_debt > 0 && bal.debt_s == 0 && day == prev_day {
             m.debt_cleared += 1;
             if bal.away_s > prev_away {
                 m.debt_cleared_with_away += 1;
             }
         }
+        prev_day = day;
         prev_debt = bal.debt_s;
         prev_away = bal.away_s;
         m.unrested_max_s = m.unrested_max_s.max(bal.unrested_s);
@@ -281,7 +307,7 @@ pub fn build(events: &[Event], policy: &LedgerPolicy, initial_trusted_mode: bool
             Verdict {
                 pass: m.debt_cleared > 0 && m.debt_cleared_with_away > 0,
                 detail: format!(
-                    "债被清空 {} 次，其中 {} 次伴随新离席证据（强证据离席 {} 次 / {}）",
+                    "债被信用清空 {} 次，其中 {} 次伴随新离席证据（强证据离席 {} 次 / {}）",
                     m.debt_cleared,
                     m.debt_cleared_with_away,
                     m.away_strong,
@@ -601,5 +627,97 @@ mod tests {
         let a = build(&ev, &LedgerPolicy::default(), false);
         let b = build(&ev, &LedgerPolicy::default(), false);
         assert_eq!(a, b);
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::clock::HOUR;
+    use crate::event::Tier;
+
+    const T0: Millis = 1_700_000_000_000;
+
+    #[test]
+    fn a_dead_gap_is_not_counted_as_debt_positive_time() {
+        // 现场：09-10 写了 WorkStarted，进程被杀；11-04 重启。中间 55 天没有任何事件。
+        // 报告曾把这段写成"欠债 1334 小时"。
+        let p = LedgerPolicy::default();
+        let mut ev = vec![Event::new(
+            T0,
+            EventKind::WorkStarted {
+                session_id: "s1".into(),
+            },
+        )];
+        ev.push(Event::new(
+            T0 + 55 * 24 * HOUR,
+            EventKind::WorkStarted {
+                session_id: "s2".into(),
+            },
+        ));
+        let r = build(&ev, &p, false);
+        let m = &r.segments[0].metrics;
+        assert!(
+            m.debt_positive_ms <= 5 * 24 * HOUR,
+            "死区间的时长不该算进来：{}h",
+            m.debt_positive_ms / HOUR
+        );
+        assert!(
+            m.unrested_max_s <= p.max_work_span_s + 60,
+            "连续未有效休息同样被截断：{}",
+            m.unrested_max_s
+        );
+    }
+
+    #[test]
+    fn a_midnight_reset_is_not_a_repayment() {
+        // `carry_over = false` 时零点会把债清零。那不是"还清了"，
+        // 不能记成 A1 的"债被清空"（否则每天零点都会记一次无离席的清空）。
+        let p = LedgerPolicy {
+            utc_offset_min: 0,
+            ..LedgerPolicy::default()
+        };
+        let day2 = T0 + crate::clock::DAY + HOUR;
+        let mut ev = vec![Event::new(
+            T0,
+            EventKind::WorkStarted {
+                session_id: "s1".into(),
+            },
+        )];
+        // 相邻两天各写一条事件，让账本在事件上跨天
+        ev.push(Event::new(day2, EventKind::Hydration { ml: 250.0 }));
+        let r = build(&ev, &p, false);
+        assert_eq!(
+            r.segments[0].metrics.debt_cleared, 0,
+            "跨天清零不是信用清空"
+        );
+    }
+
+    #[test]
+    fn a_settle_with_credit_counts_as_a_repayment() {
+        let p = LedgerPolicy::default();
+        let mut ev = vec![Event::new(
+            T0,
+            EventKind::WorkStarted {
+                session_id: "s1".into(),
+            },
+        )];
+        ev.push(Event::new(
+            T0 + 30 * 60_000,
+            EventKind::BreakSettled {
+                break_id: "b1".into(),
+                tier: Tier::Short,
+                outcome: Outcome::Done,
+                actual_s: 90,
+                away_s: 90,
+                idle_s: 0,
+                confidence: crate::event::Confidence::High,
+            },
+        ));
+        let r = build(&ev, &p, false);
+        assert!(
+            r.segments[0].metrics.debt_cleared >= 1,
+            "有效休息清空债应被记到"
+        );
     }
 }

@@ -349,7 +349,9 @@ pub fn default_breaks() -> Vec<BreakCfg> {
             accepts_idle: true,
             min_credit_ms: 20_000,
             require_away_ms: 0,
-            present: "starlit".into(),
+            // 内置 `dim` 而不是保留名 `starlit`：后者要到 M2 才有页面，
+            // 现在引用它等于"休息期间什么都不显示"（遮罩不出现、也没有页面）。
+            present: "dim".into(),
             transition_in: "iris".into(),
             transition_out: "iris".into(),
             hydrate: None,
@@ -370,7 +372,7 @@ pub fn default_breaks() -> Vec<BreakCfg> {
             accepts_idle: false,
             min_credit_ms: 240_000,
             require_away_ms: 240_000,
-            present: "starlit".into(),
+            present: "dim".into(),
             transition_in: "iris".into(),
             transition_out: "iris".into(),
             hydrate: Some((true, 8)),
@@ -403,6 +405,9 @@ pub fn build_config(eff: &BTreeMap<String, Effective>) -> Config {
             utc_offset_min: get_int(eff, "ledger.utc_offset_min") as i32,
             credit_self_initiated: get_bool(eff, "ledger.credit_self_initiated"),
             self_initiated_min_s: get_dur(eff, "ledger.self_initiated_min") / 1000,
+            // 不是配置项：这是账本的防御性上限（单个工作区间 ≤ 4 小时），
+            // 理由见 `LedgerPolicy::max_work_span_s`。
+            max_work_span_s: LedgerPolicy::default().max_work_span_s,
             tiers: tiers_from(&breaks),
         },
         policy: Policy {

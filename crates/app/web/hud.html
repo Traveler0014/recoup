@@ -74,7 +74,7 @@
       if (active) {
         const need = s.required_s ? ` / ${fmt(s.required_s)}` : "";
         document.getElementById("veiltext").innerHTML =
-          `<span class="k">已获得休息</span> <span id="credit">${fmt(s.credit_s)}</span>${need}` +
+          `<span class="k">已计入</span> <span id="credit">${fmt(s.credit_s)}</span>${need}` +
           (s.away_s ? `<br><span class="k">其中离席</span> ${fmt(s.away_s)}` : "") +
           (s.paused ? `<br><span id="paused">你在键鼠前，这不算休息</span>` : "") +
           (s.phase === "rest" ? `<br><span class="k">长按空格提前结束</span>` : "");
@@ -85,7 +85,7 @@
       const rows = [];
       const f = s.hud_fields || [];
       if (f.includes("credit")) {
-        rows.push(`<span class="k">已获得休息</span> <span id="credit">${fmt(s.credit_s)}</span> <span class="k">/ ${fmt(s.required_s)}</span>`);
+        rows.push(`<span class="k">已计入</span> <span id="credit">${fmt(s.credit_s)}</span> <span class="k">/ ${fmt(s.required_s)}</span>`);
       }
       if (f.includes("away")) {
         rows.push(`<span class="k">离席</span> <span class="v">${fmt(s.away_s)}</span> <span class="k">· 静止</span> <span class="v">${fmt(s.idle_s)}</span>`);

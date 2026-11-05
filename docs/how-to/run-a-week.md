@@ -15,24 +15,22 @@
 notepad "$env:APPDATA\recoup\config.toml"
 ```
 
-至少修改两项：
+至少确认一项：
 
 ```toml
 [ledger]
 utc_offset_min = 480        # 北京时间。按 UTC 切天会让「今天」错位
-
-[policy]
-trusted_mode = false        # true = 只记账不拦截；false = 会遮挡
 ```
 
-`trusted_mode = false` 时：
+`trusted_mode` 默认是 `false`（会遮挡）：
 
 - 微休息压暗屏幕，没有可关闭的按钮。
 - 短休息先眨眼，再进入暗场。提前结束需要长按空格 1.2 秒。
-- 长休息要求离席。检测到键鼠输入时暂停计时，并在 HUD 提示「你在键鼠前，这不算休息」。
+- 长休息要求离席。检测到键鼠输入时暂停计时，HUD 提示「在键鼠前，不计入」。
 - 应急出口：`Ctrl+Alt+Shift+X`，会记为系统跳过。
 
-只想安静记录时用 `trusted_mode = true`。两种模式都记账，不变量相同。
+想在干预前先量一周「没有这个工具时我本来会怎样」，把 `trusted_mode` 设成 `true`：
+不遮挡、只记账，报告里那一段会标成「基线」。两种模式都记账，不变量相同。
 
 ## 2. 处理 FadeTop
 

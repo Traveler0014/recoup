@@ -64,6 +64,12 @@ events (
 
 - `at_ms` 是 Unix 毫秒。
 - 结算前，账本先把已打开的工作区间推进到事件时刻，再处理事件。
+- 单个工作区间最长按 4 小时计。超过它的空档（关机、休眠、进程被杀）只按上限累计，
+  并按会话边界处理：`unrested_s` 清零、连续段闭合。没有这条上限时，一次重启能把
+  55 天记成连续工作。
+- 启动时如果发现上一次进程留下的「开着」的会话或休息，会按**最后一条事件的时间**
+  补写 `work_ended` / `session_closed`（休息还会补 `break_rest_ended` 与
+  `break_settled`，`outcome = partial`、证据全 0）。补写不改变已有事件。
 - `break_rest_started` 会闭合工作区间，休息时间不计入工作时长。
 - `break_settled`、`break_skipped`、`break_postponed` 会在会话仍进行时重新打开工作区间。
 - `away_observed` 的区间必须与已记账游标不重叠。重叠会被拒绝，并增加 `rejected_overlaps`。

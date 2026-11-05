@@ -41,11 +41,12 @@ Copy-Item "target\x86_64-pc-windows-msvc\release\recoup.exe" "$dest\recoup.exe" 
 & "$dest\recoup.exe" gui
 ```
 
-默认配置下 `trusted_mode = true`，只记账、不遮挡屏幕。要启用拦截，把配置改成：
+默认配置会遮挡屏幕（`trusted_mode = false`）：预告 → 眨眼 → 压暗，休息时长只按
+「你真的没在操作键鼠」来累计。想先量一周完全不干预的基线，把配置改成：
 
 ```toml
 [policy]
-trusted_mode = false
+trusted_mode = true    # 只记账，不遮挡
 ```
 
 改完约 20 秒内生效，不需要重启。

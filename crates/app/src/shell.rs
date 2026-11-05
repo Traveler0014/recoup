@@ -1038,16 +1038,20 @@ pub fn preview(cfg: Config, kind: String, seconds: u64, fill: bool, facts: bool)
 /// 正经跑起来：窗口 + 托盘 + 全局按键 + tick 线程。
 pub fn run(cfg: Config, db_path: std::path::PathBuf, cfg_path: std::path::PathBuf) {
     let policy = cfg.ledger;
-    let store = match Store::open(&db_path) {
+    let mut store = match Store::open(&db_path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("打开数据库失败 {db_path:?}: {e}");
             return;
         }
     };
+    // 上一次进程如果没正常退出，事件流里会留下"开着"的会话/休息。
+    // 不补收尾的话，账本会把关机的那段时间整段记成工作。
+    close_dangling(&mut store, &policy);
     let balance = store.balance(&policy, &SystemClock).unwrap_or_default();
     let sched = SchedulePolicy::from_config(&cfg);
-    let engine = Engine::new(&cfg, sched);
+    let mut engine = Engine::new(&cfg, sched);
+    engine.set_run_token(SystemClock.now_ms());
     let shared = Arc::new(Mutex::new(Shared {
         engine,
         store,
@@ -1184,6 +1188,18 @@ pub fn run(cfg: Config, db_path: std::path::PathBuf, cfg_path: std::path::PathBu
             }
         }),
         Err(e) => eprintln!("tauri 运行失败: {e}"),
+    }
+}
+
+/// 启动时把上一次进程留下的半截会话/休息收尾（`Ctrl+C`、任务管理器、蓝屏）。
+fn close_dangling(store: &mut Store, policy: &recoup_core::LedgerPolicy) {
+    let Ok(events) = store.events() else {
+        return;
+    };
+    for ev in recoup_core::recover::close_dangling(&events) {
+        if let Err(e) = store.append(&ev, policy) {
+            eprintln!("补写收尾事件失败: {e}");
+        }
     }
 }
 
@@ -1386,14 +1402,54 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
                 reload_config(&mut s);
             }
 
-            // 全局按键意图（钩子只写原子）
+            // 全局按键意图（钩子只写原子）。
+            // 每个被接受的动作都要在屏幕上留一句：静默接受等于没有反馈，
+            // 用户会以为键没生效，然后一直按。
             let now = SystemClock.now_ms();
             match take_intent() {
                 INTENT_POSTPONE => {
-                    s.engine.intent_postpone(now);
+                    if s.engine.intent_postpone(now) {
+                        let dur = recoup_core::config::format_duration(
+                            s.cfg.interaction.postpone_duration_ms,
+                        );
+                        s.bar_note = Some((format!("已推后 {dur}"), now + 3_000));
+                    } else if s.engine.in_break() {
+                        s.bar_note = Some(("推后次数已用完，这次得休息".into(), now + 3_000));
+                    }
                 }
-                INTENT_EMERGENCY => s.engine.intent_emergency(now),
-                INTENT_HOLD_END => s.engine.intent_hold_end(now),
+                INTENT_EMERGENCY => {
+                    if s.engine.in_break() {
+                        s.engine.intent_emergency(now);
+                        s.bar_note = Some(("应急出口：这次记为系统跳过".into(), now + 3_000));
+                    }
+                }
+                INTENT_HOLD_END => {
+                    use recoup_core::engine::Phase as P;
+                    let before = s.engine.phase();
+                    s.engine.intent_hold_end(now);
+                    let after = s.engine.phase();
+                    s.bar_note = if after != before {
+                        // 达标前长按 = 记为跳过；达标后长按 = 正常收尾。
+                        let what = if s.engine.in_break() {
+                            "进入收尾"
+                        } else {
+                            "记为跳过"
+                        };
+                        Some((format!("长按结束：{what}"), now + 3_000))
+                    } else {
+                        match after {
+                            // 预告期还没开始计时，长按没有意义——说清楚现在能按什么。
+                            P::PreAnnounce => Some((
+                                format!(
+                                    "预告期：{} 推后 · {} 应急",
+                                    s.cfg.interaction.postpone_key, s.cfg.interaction.emergency
+                                ),
+                                now + 3_000,
+                            )),
+                            _ => None,
+                        }
+                    };
+                }
                 _ => {}
             }
 
@@ -1508,14 +1564,36 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
                     } else {
                         0.0
                     };
+                    // 信用按证据算，和结算时同一套公式（`credit_for`）。
+                    // 不能显示"计时器走了多久"：人在键鼠前时计时器会停或为空，
+                    // 而"已获得休息 90/90"让人以为自己休息过了，实际信用是 0。
+                    let tier_policy = *s.policy.tiers.get(r.tier);
+                    let credit = recoup_core::credit_for(
+                        &tier_policy,
+                        recoup_core::RestFacts {
+                            outcome: recoup_core::Outcome::Done,
+                            actual_s: r.rest_ms / 1000,
+                            away_s: r.away_ms / 1000,
+                            idle_s: r.idle_ms / 1000,
+                            confidence: if r.away_ms > 0 {
+                                recoup_core::Confidence::High
+                            } else {
+                                recoup_core::Confidence::Medium
+                            },
+                        },
+                        &s.policy,
+                    );
                     let f = &s.cfg.hud.fields;
                     let mut parts = Vec::new();
                     if f.iter().any(|x| x == "credit") {
                         parts.push(format!(
-                            "已获得休息 {} / {}",
-                            hhmm(r.rest_ms / 1000),
-                            hhmm(r.planned_ms / 1000)
+                            "已计入 {} / 需 {}",
+                            hhmm(credit),
+                            hhmm(tier_policy.min_credit_s.max(r.planned_ms / 1000))
                         ));
+                    }
+                    if r.paused {
+                        parts.push("在键鼠前，不计入".to_string());
                     }
                     if f.iter().any(|x| x == "away") {
                         parts.push(format!("离席 {}", hhmm(r.away_ms / 1000)));
@@ -1536,11 +1614,7 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
                         parts.push(format!("喝水 {cups}/{goal}"));
                     }
                     let text = if parts.is_empty() {
-                        format!(
-                            "已获得休息 {} / {}",
-                            hhmm(r.rest_ms / 1000),
-                            hhmm(r.planned_ms / 1000)
-                        )
+                        format!("已计入 {}", hhmm(credit))
                     } else {
                         parts.join(" · ")
                     };
@@ -1559,9 +1633,17 @@ fn spawn_tick_thread(app: AppHandle, shared: Arc<Mutex<Shared>>) {
                         .interaction
                         .postpone_max
                         .saturating_sub(s.engine.postpone_used() as i64);
-                    let hint = if left <= 0 { "已达推后上限" } else { "" };
+                    let hint = if left <= 0 {
+                        format!("已达推后上限 · {} 应急", s.cfg.interaction.emergency)
+                    } else {
+                        format!(
+                            "{} 推后 · {:.0}s 后开始",
+                            s.cfg.interaction.postpone_key,
+                            (total - elapsed).max(0) as f64 / 1000.0
+                        )
+                    };
                     let text = format!(
-                        "{} 连续 · 债 {} · F8 推后",
+                        "{} 连续 · 债 {}",
                         hhmm(s.balance.unrested_s),
                         hhmm(s.balance.debt_s)
                     );
@@ -1883,17 +1965,38 @@ fn hud_json(
         P::Rest => "rest",
         P::Exit => "exit",
     };
-    let (tier, credit_s, required_s, away_s, idle_s, paused, pause_reason) = match running {
+    // `credit_s` 是**按证据算出的信用**，与结算同一个公式；不是计时器读数。
+    let credit_s = match running {
+        Some(r) => {
+            let tier_policy = *s.policy.tiers.get(r.tier);
+            recoup_core::credit_for(
+                &tier_policy,
+                recoup_core::RestFacts {
+                    outcome: recoup_core::Outcome::Done,
+                    actual_s: r.rest_ms / 1000,
+                    away_s: r.away_ms / 1000,
+                    idle_s: r.idle_ms / 1000,
+                    confidence: if r.away_ms > 0 {
+                        recoup_core::Confidence::High
+                    } else {
+                        recoup_core::Confidence::Medium
+                    },
+                },
+                &s.policy,
+            )
+        }
+        None => 0,
+    };
+    let (tier, required_s, away_s, idle_s, paused, pause_reason) = match running {
         Some(r) => (
             serde_json::to_string(r.tier.as_str()).unwrap_or("null".into()),
-            r.rest_ms / 1000,
             s.balance.debt_s.max(0),
             r.away_ms / 1000,
             r.idle_ms / 1000,
             r.paused,
             r.pause_reason,
         ),
-        None => ("null".to_string(), 0, 0, 0, 0, false, None),
+        None => ("null".to_string(), 0, 0, 0, false, None),
     };
     let brk = s
         .cfg

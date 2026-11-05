@@ -88,9 +88,12 @@ struct Running {
     rest_ms: i64,
     away_ms: i64,
     idle_ms: i64,
-    /// `enforce = away` 的层：人回到键鼠前时暂停计时。
+    /// 遮挡层（`enforce != none`）：人回到键鼠前时暂停计时。
     paused: bool,
     pause_reason: Option<&'static str>,
+    /// 本次休息里"人在键鼠前"累计的毫秒数。到计划时长还没任何证据时提前收工，
+    /// 否则一块不达标就永远挂着的遮罩会把会话/离席证据一起挡在外面。
+    at_keyboard_ms: i64,
 }
 
 /// 当前休息的可视状态（HUD / 主题 `tick` 用）。
@@ -158,6 +161,12 @@ pub struct Engine {
     /// 抑制态结束的时刻（退出后要有一段 grace）。
     suppression_ended_at_ms: Option<Millis>,
     user_paused: bool,
+    /// 上一次结算（完成/跳过/退出收尾）的时刻。冷却以**引擎自己**为准：
+    /// 调用方的账本快照可能还没刷新，靠它挡不住"刚结算完又马上排一次"。
+    last_settle_ms: Option<Millis>,
+    /// id 的进程级前缀（秒）。事件流是跨进程共享的，`sess-1` / `short-brk-2`
+    /// 这种每进程从 1 开始的重名会把派生表混在一起。
+    run_token: u64,
     out: Vec<Event>,
 }
 
@@ -176,8 +185,15 @@ impl Engine {
             last_input_at_ms: 0,
             suppression_ended_at_ms: None,
             user_paused: false,
+            last_settle_ms: None,
+            run_token: 0,
             out: Vec::new(),
         }
+    }
+
+    /// 让 id 在跨进程的事件流里唯一。`gui` / `run` 启动时用当前时间调用一次。
+    pub fn set_run_token(&mut self, token: Millis) {
+        self.run_token = (token / 1000).max(0) as u64;
     }
 
     pub fn phase(&self) -> Phase {
@@ -286,6 +302,7 @@ impl Engine {
                 },
             ));
         }
+        self.last_settle_ms = Some(now);
         self.deferred_until_ms = None;
         self.postpone_used = 0;
     }
@@ -307,7 +324,7 @@ impl Engine {
     fn id(&mut self, prefix: &str) -> String {
         let n = self.next_id;
         self.next_id += 1;
-        format!("{prefix}-{n}")
+        format!("{prefix}-{}-{n}", self.run_token)
     }
 
     // ------------------------------------------------------------ 主循环
@@ -362,8 +379,15 @@ impl Engine {
             self.advance_session(now, last_input);
         }
 
-        // 该不该起一次计划内休息
-        if self.running.is_none() {
+        // 该不该起一次计划内休息。
+        // 冷却以引擎自己记的时刻为准：调用方的账本快照可能还是结算之前的
+        // （`store.balance()` 有节流），只看 `balance.last_settled_at_ms`
+        // 会漏掉"刚结算完"，于是每次休息结束 1 秒后就又排一次。
+        let cooling = self
+            .last_settle_ms
+            .map(|t| now - t < self.sched.cooldown_s * 1000)
+            .unwrap_or(false);
+        if self.running.is_none() && !cooling {
             let snap = self.snapshot(sig, now, last_input, balance);
             if let Some(d) = due(balance, &snap, &self.sched) {
                 let id = self.id(&format!("{}-{}", d.tier.as_str(), "brk"));
@@ -408,6 +432,7 @@ impl Engine {
                     idle_ms: 0,
                     paused: false,
                     pause_reason: None,
+                    at_keyboard_ms: 0,
                 });
             }
         }
@@ -477,6 +502,7 @@ impl Engine {
                 confidence,
             },
         ));
+        self.last_settle_ms = Some(now);
         self.deferred_until_ms = None;
         self.postpone_used = 0;
     }
@@ -494,6 +520,7 @@ impl Engine {
         let ev = Event::break_skipped_user(now, r.id.clone(), r.tier, reason)?;
         self.running = None;
         self.out.push(ev);
+        self.last_settle_ms = Some(now);
         self.postpone_used = 0;
         Ok(())
     }
@@ -507,6 +534,7 @@ impl Engine {
                 r.tier,
                 SkipReason::Emergency,
             ));
+            self.last_settle_ms = Some(now);
         }
     }
 
@@ -553,6 +581,7 @@ impl Engine {
                 tier,
                 SkipReason::HoldEnd,
             ));
+            self.last_settle_ms = Some(now);
             return;
         }
         if let Some(r) = self.running.as_mut() {
@@ -717,13 +746,17 @@ impl Engine {
                 // 证据分级必须在这里落地：
                 // - 强证据（锁屏/熄屏）记 away；
                 // - 屏幕亮着但输入停了记 idle（半额信用）；
-                // - 人在键鼠前：away 层暂停计时，其余层照常计时但拿不到任何信用。
+                // - 人在键鼠前：**遮挡层暂停计时**（没有遮挡的微休息照常走完，
+                //   否则那块打不通的暗场会一直挂着）。
                 let idle_now =
                     !strong_away && sig.idle_s() * 1000 >= self.cfg.break_idle_threshold_ms;
                 let at_keyboard = !strong_away && !idle_now;
-                r.paused = r.enforce == Enforce::Away && at_keyboard;
+                let blocking = r.enforce != Enforce::None;
+                r.paused = blocking && at_keyboard;
                 r.pause_reason = if r.paused { Some("at_keyboard") } else { None };
-                if !r.paused {
+                if r.paused {
+                    r.at_keyboard_ms += delta;
+                } else {
                     r.rest_ms += delta;
                 }
                 if strong_away {
@@ -739,6 +772,27 @@ impl Engine {
             .as_ref()
             .map(|r| r.phase == Phase::Rest && r.rest_ms >= r.planned_ms)
             .unwrap_or(false);
+        // 在键鼠前耗掉一整个计划时长：这块遮罩不会自己好，提前按 partial 收工。
+        // 不这么做的话，人一直打字就永远停在 Rest，会话与离席证据都被挡在外面。
+        let stalled = self
+            .running
+            .as_ref()
+            .map(|r| {
+                r.phase == Phase::Rest
+                    && r.at_keyboard_ms >= r.planned_ms.max(1)
+                    && r.rest_ms < r.planned_ms
+            })
+            .unwrap_or(false);
+        if stalled {
+            if let Some(r) = self.running.as_mut() {
+                r.phase = Phase::Exit;
+                r.phase_started_at_ms = now;
+                let id = r.id.clone();
+                self.out
+                    .push(Event::new(now, EventKind::BreakRestEnded { break_id: id }));
+            }
+            return;
+        }
         if finished || done {
             if let Some(r) = self.running.as_mut() {
                 r.phase = Phase::Exit;

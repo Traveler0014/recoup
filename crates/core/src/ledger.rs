@@ -146,6 +146,17 @@ pub struct LedgerPolicy {
     pub credit_self_initiated: bool,
     /// 自发离席的最短时长（秒）。短于此不值得记一笔。
     pub self_initiated_min_s: i64,
+    /// 单个工作区间的上限（秒）。默认 4 小时。
+    ///
+    /// 为什么必须在账本这一层设上限：事件只有边界，没有心跳。进程被 Ctrl+C 杀掉、
+    /// 机器半夜休眠、换了一天再启动，都会留下一个"开着"的工作区间；若照单全收，
+    /// 一次重启就能把 55 天记成连续工作（实测出现过 1315 小时）。
+    /// 超过这个跨度就不是"一直在工作"，中间一定有睡眠或进程死亡——只按上限记，
+    /// 并把 `unrested_s` 清零、连续段闭合。
+    ///
+    /// 4 小时而不是 `[inputs].session_gap`：抑制态（全屏看片/开会）期间没有事件，
+    /// 那是合法的长跨度，用 30 分钟会把它砍掉。4 小时只拦"不可能一直工作"的空档。
+    pub max_work_span_s: i64,
     pub tiers: Tiers,
 }
 
@@ -161,6 +172,7 @@ impl Default for LedgerPolicy {
             utc_offset_min: 0,
             credit_self_initiated: true,
             self_initiated_min_s: 2 * 60,
+            max_work_span_s: 4 * 60 * 60,
             tiers: Tiers {
                 micro: TierPolicy {
                     enforce: Enforce::None,
@@ -358,6 +370,32 @@ impl Fold {
         }
     }
 
+    /// 把"还开着的工作区间"推进到 `to`。
+    ///
+    /// 若这一段比 `max_work_span_s` 还长，只按上限累计，并按会话边界处理后续状态：
+    /// 人不可能连续工作 55 天，中间一定是关机/睡眠/进程被杀。
+    fn advance_work(&mut self, to: Millis, policy: &LedgerPolicy) {
+        let Some(open) = self.work_open_at else {
+            return;
+        };
+        if to <= open {
+            return;
+        }
+        let cap_ms = policy.max_work_span_s.max(0) * 1000;
+        if cap_ms > 0 && to - open > cap_ms {
+            let cut = open + cap_ms;
+            self.accrue_span(open, cut, policy);
+            // 间隔超过会话阈值：把它当成一次会话边界，而不是"一直在工作"。
+            self.close_streak(cut, policy);
+            self.bal.unrested_s = 0;
+            self.session_active = false;
+            self.work_open_at = None;
+        } else {
+            self.accrue_span(open, to, policy);
+            self.work_open_at = Some(to);
+        }
+    }
+
     /// 累计一段工作时段的债与统计（带亚秒零头，避免多次 flush 的截断漂移）。
     fn accrue_span(&mut self, from: Millis, to: Millis, policy: &LedgerPolicy) {
         if to <= from {
@@ -375,13 +413,32 @@ impl Fold {
         self.bal.debt_s = (self.bal.debt_s + owed).min(policy.debt_cap_s);
     }
 
+    /// 连续段的右端点：同样受 `max_work_span_s` 约束。
+    ///
+    /// 为什么连续段也要截：进程被杀时不会有 `SessionClosed`，下一个 `WorkStarted`
+    /// 之前也没有任何事件，`now - streak_at` 会算出整段空档（实测 55 天）。
+    fn streak_end(&self, at: Millis, policy: &LedgerPolicy) -> Millis {
+        let Some(start) = self.streak_at else {
+            return at;
+        };
+        let cap_ms = policy.max_work_span_s.max(0) * 1000;
+        if cap_ms > 0 {
+            at.min(start + cap_ms)
+        } else {
+            at
+        }
+    }
+
     /// 结束"连续在工位"段落并刷新最长值。
-    fn close_streak(&mut self, at: Millis) {
-        if let Some(start) = self.streak_at.take() {
-            let secs = (at - start) / 1000;
-            if secs > self.bal.max_work_streak_s {
-                self.bal.max_work_streak_s = secs;
-            }
+    fn close_streak(&mut self, at: Millis, policy: &LedgerPolicy) {
+        let Some(start) = self.streak_at else {
+            return;
+        };
+        let end = self.streak_end(at, policy);
+        self.streak_at = None;
+        let secs = (end - start) / 1000;
+        if secs > self.bal.max_work_streak_s {
+            self.bal.max_work_streak_s = secs;
         }
     }
 }
@@ -397,28 +454,25 @@ pub fn reduce(events: &[Event], policy: &LedgerPolicy, clock: &dyn Clock) -> Bal
         // 先把这个"还开着的工作区间"推进到本事件时刻，再处理事件本身。
         // 为什么：结算是按*当时已经累积的债*扣的；若不先推进，先发生的还款会扣在
         // 空债上白白浪费，而工作债在最后被一次性补扣回来（实测差 30 秒以上）。
-        if let Some(open) = f.work_open_at {
-            if at > open {
-                f.accrue_span(open, at, policy);
-                f.work_open_at = Some(at);
-            }
-        }
+        // 上限也在这一步生效：跨天的空档不会被整段记成工作。
+        f.advance_work(at, policy);
         match &ev.kind {
             EventKind::WorkStarted { .. } => {
+                // 上一段区间（如果有）已经在 `advance_work` 里推进并结掉了——
+                // 重复的 `WorkStarted` 意味着上一个进程没来得及收尾。
                 f.session_active = true;
-                // 防御：重复 WorkStarted 时先把上一段结掉，不让债凭空消失。
-                if let Some(prev) = f.work_open_at.replace(at) {
-                    f.accrue_span(prev, at, policy);
-                }
+                f.work_open_at = Some(at);
+                // 连续段**不**在 `WorkStarted` 上重置：锁屏 5 秒再解锁会写出
+                // WorkEnded + WorkStarted，那不是会话边界（见下方 WorkEnded 的注释）。
+                // 只有有效休息与会话边界能归零；崩溃留下的超长段由 `close_streak`
+                // 的上限截断。
                 if f.streak_at.is_none() {
                     f.streak_at = Some(at);
                 }
             }
             EventKind::WorkEnded { .. } => {
                 f.session_active = false;
-                if let Some(prev) = f.work_open_at.take() {
-                    f.accrue_span(prev, at, policy);
-                }
+                f.work_open_at = None;
                 // 注意：**不**在这里打断"连续在工作会话内"段。
                 // 为什么：锁屏 5 秒再解锁就能把长层的 `work_continuous` 触发条件刷掉，
                 // 而按裁定，长层绑定的字段只允许在「有效休息」与「会话边界」上归零。
@@ -428,17 +482,13 @@ pub fn reduce(events: &[Event], policy: &LedgerPolicy, clock: &dyn Clock) -> Bal
                 // 会话结束：闭合工作区间与连续段，并把"连续未有效休息"归零。
                 // 为什么归零：睡了一夜/午休一小时，本身就是最好的休息；
                 // 不归零的话第二天第一件事是吃一次长休息，周报的"最长连续未休息"也被隔夜污染。
-                if let Some(prev) = f.work_open_at.take() {
-                    f.accrue_span(prev, at, policy);
-                }
-                f.close_streak(at);
+                f.work_open_at = None;
+                f.close_streak(at, policy);
                 f.bal.unrested_s = 0;
             }
             EventKind::BreakRestStarted { .. } => {
                 // 休息期不累积债：在休息开始的时刻闭合工作区间。
-                if let Some(prev) = f.work_open_at.take() {
-                    f.accrue_span(prev, at, policy);
-                }
+                f.work_open_at = None;
                 f.rest_started_at = Some(at);
             }
             EventKind::BreakRestEnded { .. } => {
@@ -490,7 +540,7 @@ pub fn reduce(events: &[Event], policy: &LedgerPolicy, clock: &dyn Clock) -> Bal
                     // `work_continuous` 永远达不到，三层会退化成一层。
                     if *tier != Tier::Micro {
                         let streak_end = f.rest_started_at.take().unwrap_or(at);
-                        f.close_streak(streak_end);
+                        f.close_streak(streak_end, policy);
                         if f.session_active {
                             f.streak_at = Some(at);
                         }
@@ -552,7 +602,7 @@ pub fn reduce(events: &[Event], policy: &LedgerPolicy, clock: &dyn Clock) -> Bal
                         if *strong {
                             f.bal.last_effective_rest_at_ms = Some(at);
                             f.bal.unrested_s = 0;
-                            f.close_streak(at);
+                            f.close_streak(at, policy);
                             if f.work_open_at.is_some() {
                                 f.streak_at = Some(at);
                             }
@@ -586,11 +636,13 @@ pub fn reduce(events: &[Event], policy: &LedgerPolicy, clock: &dyn Clock) -> Bal
     }
 
     // 把还开着的工作区间/连续段算到"现在"。
-    if let Some(start) = f.work_open_at {
-        f.accrue_span(start, now, policy);
-    }
-    f.bal.current_streak_s = f.streak_at.map(|s| ((now - s) / 1000).max(0)).unwrap_or(0);
-    f.close_streak(now);
+    f.advance_work(now, policy);
+    let streak_end = f.streak_end(now, policy);
+    f.bal.current_streak_s = f
+        .streak_at
+        .map(|s| ((streak_end - s) / 1000).max(0))
+        .unwrap_or(0);
+    f.close_streak(now, policy);
     f.bal
 }
 
@@ -915,11 +967,37 @@ mod tests {
 
     #[test]
     fn debt_cap_aligns_with_one_long_break() {
-        let p = LedgerPolicy::default();
+        // 这一条只验证债的上限，所以把"单个工作区间"的上限抬到测试跨度之外，
+        // 否则先被 `max_work_span_s` 截断，测的就不是 debt_cap 了。
+        let p = LedgerPolicy {
+            max_work_span_s: 200 * 3600,
+            ..LedgerPolicy::default()
+        };
         assert_eq!(p.debt_cap_s, 5 * 60, "上限 = 一次长休息能还清的量");
         let clock = VirtualClock::new(T0 + 100 * HOUR);
         let bal = reduce(&work(T0, 100 * HOUR / 1000, "s1"), &p, &clock);
         assert_eq!(bal.debt_s, p.debt_cap_s, "债有上限，再糟也只欠一次长休息");
+    }
+
+    #[test]
+    fn a_stale_open_interval_cannot_accrue_days_of_work() {
+        // 现场：09-10 写了 WorkStarted，进程被杀；11-04 重启又写了一次 WorkStarted。
+        // 没有这条上限，两段之间 55 天会被整段记成工作（实测 unrested = 1315 小时）。
+        let p = LedgerPolicy::default();
+        let mut ev = work(T0, 0, "s1");
+        ev.extend(work(T0 + 55 * DAY, 0, "s1"));
+        let clock = VirtualClock::new(T0 + 55 * DAY + MIN);
+        let bal = reduce(&ev, &p, &clock);
+        assert!(
+            bal.unrested_s <= p.max_work_span_s + 60,
+            "最多记一个区间的上限：{}",
+            bal.unrested_s
+        );
+        assert!(
+            bal.max_work_streak_s <= p.max_work_span_s,
+            "最长连续段同样被截断：{}",
+            bal.max_work_streak_s
+        );
     }
 
     #[test]

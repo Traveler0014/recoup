@@ -185,7 +185,8 @@ pub const CORNERS: &[&str] = &["bottom-right", "bottom-left", "top-right", "top-
 pub const ON_HIGH_SKIP: &[&str] = &["shorten", "hold"];
 pub const THEME_KINDS: &[&str] = &["none", "dim", "image", "video", "html", "process"];
 /// 内置主题名：不写 `[themes.*]` 也能被 `present` 引用。
-/// `starlit` 是默认的休息页（M2 实现），先作为保留名存在——否则默认配置自己就报错。
+/// `starlit` 是 M2 的休息页，先作为保留名存在（默认值已经改成 `dim`：
+/// 引用一个还没实现的主题等于"休息期间什么都不显示"）。
 pub const BUILTIN_THEMES: &[&str] = &["none", "dim", "image", "starlit"];
 
 // ---------------------------------------------------------------- schema 树
@@ -345,8 +346,11 @@ static POLICY: &[(&str, &Node)] = &[
         "trusted_mode",
         &Node::Leaf {
             kind: Kind::Bool,
-            default: d_true,
-            doc: "true = 只记账不阻拦；false = 短休息不可秒关（不变量不受影响）",
+            // 默认拦：这个工具的机制是"债只有被验证的休息才能还"，
+            // 不遮挡时人不会离开，休息永远拿不到证据，看到的就只剩一个
+            // 一直在涨的计数器。想要只记账的基线，把它设成 true。
+            default: d_false,
+            doc: "false = 遮挡屏幕（默认）；true = 只记账不阻拦",
         },
     ),
     (

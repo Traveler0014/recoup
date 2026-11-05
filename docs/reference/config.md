@@ -69,14 +69,15 @@ credit = min(
 | `escalate_after` | `2` | 连续跳过多少次后开始加时 |
 | `escalate_step` | `"15s"` | 每次加时长度 |
 | `escalate_cap` | `"60s"` | 加时上限 |
-| `trusted_mode` | `true` | `true` = 只记账不遮挡；`false` = 会遮挡屏幕 |
+| `trusted_mode` | `false` | `false` = 会遮挡屏幕；`true` = 只记账不遮挡 |
 | `grace_after_suppression` | `"60s"` | 退出全屏或演示后的免打扰时间 |
 | `grace_after_session_start` | `"60s"` | 会话开始后的免打扰时间 |
 
 `trusted_mode` 只改变呈现，不改变记账：
 
-- `true`：不眨眼、不压暗、不显示覆盖层，只保留 HUD 和账本。
-- `false`：微休息压暗 25%，短休息眨眼后进入暗场，长休息要求离席。
+- `false`（默认）：微休息压暗 25%，短休息眨眼后进入暗场，长休息要求离席。
+- `true`：不眨眼、不压暗、不显示覆盖层，只保留 HUD 和账本。想先量一周"自然行为"
+  当基线时用它：没有遮挡就没有干预，休息拿不到证据，看到的只有计数器。
 
 自适应缩放范围是 `1/2` 到 `1`。它只缩短间隔，不延长。
 
@@ -132,7 +133,8 @@ credit = min(
 | `corner` | `"bottom-right"` | `bottom-right`、`bottom-left`、`top-right`、`top-left` |
 | `opacity` | `0.35` | HUD 整窗不透明度 |
 
-`fields` 影响原生 HUD。覆盖层页面固定显示已获得休息、离席和暂停提示。
+`fields` 影响原生 HUD。`credit` 显示的是**按证据算出的信用**（「已计入 45s / 需 90s」），
+不是计时器读数；两者在人在键鼠前时会分叉。
 
 ## `[[breaks]]`
 
@@ -152,10 +154,18 @@ credit = min(
 | `accepts_idle` | `true` / `true` / `false` | 是否采信 idle 弱证据 |
 | `min_credit` | `"12s"` / `"20s"` / `"240s"` | 清零 `unrested_s` 所需信用 |
 | `require_away` | `0` / `0` / `"240s"` | 有效休息所需离席时长 |
-| `present` | `dim` / `starlit` / `starlit` | 休息时使用的主题 |
+| `present` | `dim` / `dim` / `dim` | 休息时使用的主题 |
 | `transition_in` / `transition_out` | `none` / `iris` / `iris` | 进入和退出过场 |
 | `hydrate.prompt` | `false` | 保留键，当前无 UI |
 | `hydrate.goal` | `8` | 每日喝水目标杯数，显示在 HUD |
+
+计时规则：
+
+- 只有 `Rest` 阶段累计休息时长；`Enter` / `Exit` 过场不计。
+- `enforce = hold_key` 或 `away`（遮挡层）在「人在键鼠前」时**暂停计时**，
+  HUD 显示「在键鼠前，不计入」。`enforce = none`（微休息）照常走完，但信用仍按证据算。
+- 遮挡层如果在键鼠前耗满一整个 `duration` 还没拿到任何证据，按 `partial` 收工，
+  不会一直挂在屏幕上。
 
 调度规则：
 
@@ -193,7 +203,7 @@ params = { amount = 0.25 }
 | `none` | 可用 |
 | `dim` | 可用。不写 `[themes.dim]` 时按层取 0.25 / 0.85 |
 | `image` | 未实现 |
-| `starlit` | 未实现。当前回退为深色页面 |
+| `starlit` | 保留名。未实现，可被 `present` 引用，但不显示任何页面 |
 | `html`、`video`、`process` | 未实现 |
 
 ## 热重载

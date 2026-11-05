@@ -183,6 +183,10 @@ mod win {
                     SHQueryUserNotificationState(),
                     Ok(QUNS_PRESENTATION_MODE)
                 ),
+                // 有标题栏 / 最大化 / 最小化 / 桌面壳窗口 → 不是"全屏抑制"。
+                // 最大化窗口与 `Progman`/`WorkerW` 的矩形同样盖满显示器，
+                // 只看矩形会把"点一下桌面"判成"在全屏看视频"。
+                framed: is_framed(hwnd),
             };
             let our_pid = std::process::id();
             if info.pid == our_pid {
@@ -190,6 +194,33 @@ mod win {
             }
             recoup_core::is_suppressed(&info, our_pid)
         }
+    }
+
+    /// 窗口是不是"有壳的普通窗口"（标题栏、最大化、最小化）或桌面/任务栏。
+    ///
+    /// 这些窗口的矩形也会盖满显示器，但它们不是"全屏播放/演示"，
+    /// 不能用来抑制提醒。
+    unsafe fn is_framed(hwnd: windows::Win32::Foundation::HWND) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClassNameW, GetWindowLongW, IsIconic, IsZoomed, GWL_STYLE, WS_CAPTION,
+        };
+        if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+            return true;
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if style & WS_CAPTION.0 != 0 {
+            return true;
+        }
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut buf);
+        if n <= 0 {
+            return false;
+        }
+        let class = String::from_utf16_lossy(&buf[..n as usize]);
+        matches!(
+            class.as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "SysListView32"
+        )
     }
 }
 
