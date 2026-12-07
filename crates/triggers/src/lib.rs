@@ -137,6 +137,10 @@ pub fn poll(
     lines: &Lines,
     surface_open: bool,
 ) -> Option<Request> {
+    // 人不在机器前时不放行。冷却从真正说出口才开始，回来之后仍过线还可以再说。
+    if !presence.present() {
+        return None;
+    }
     let mut reqs = Vec::new();
     if lines.film_on {
         reqs.push(film(body, now_ms, prompts, rates, lines));

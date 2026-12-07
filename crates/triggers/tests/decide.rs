@@ -213,6 +213,13 @@ fn cramp_changes_line_when_silt_is_over() {
 }
 
 #[test]
+fn away_does_not_speak() {
+    let mut away = present(false, false);
+    away.away = true;
+    assert!(poll(&body_over_film(), &away, 0, &[], &rates(), &lines(), false,).is_none());
+}
+
+#[test]
 fn fresh_below_line_asks_for_water() {
     let mut body = Body::new(&rates());
     body.fresh = lines().fresh_line - 1;

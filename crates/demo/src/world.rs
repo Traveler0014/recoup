@@ -64,7 +64,10 @@ impl World {
                 locked = p.locked;
                 fullscreen = p.fullscreen;
                 input_held = p.active_input && p.present();
-                if !p.active_input {
+                if p.away && p.screen_on && !p.locked {
+                    // 离开来自空闲超过 session_gap。把 idle 收成输入窗口会让下一次采样变回在场，水循环的保持也被清掉。
+                    idle_ms = cfg.rates.session_gap_ms;
+                } else if !input_held {
                     idle_ms = cfg.rates.input_window_ms;
                 }
             }
@@ -156,8 +159,16 @@ impl World {
     }
 
     pub fn accept(&mut self, id: &str, choice: Choice) {
-        self.spoken = None;
         let got = accept(self.session.clone(), id, choice, self.now, &self.cfg.lines);
+        let repair = got
+            .works
+            .iter()
+            .any(|work| matches!(work, Work::Repair { .. }));
+        if repair && !self.bits().present() {
+            // 折叠会丢掉不在场时的 RepairSet。提示留着，等回到机器前再接受。
+            return;
+        }
+        self.spoken = None;
         self.session = got.session;
         self.apply_works(got.works);
         self.settle();
@@ -548,6 +559,51 @@ mod tests {
         let after = fold(&world.events, &world.cfg.rates).body;
         assert!(after.repair_film);
         assert!(after.film < before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reopen_keeps_long_absence_and_water_hold() {
+        let dir = std::env::temp_dir().join(format!("recoup-demo-away-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut world = World::open(&dir, false).unwrap();
+        world.set_input(false);
+        let until_hold =
+            world.cfg.rates.session_gap_ms - world.idle_ms + world.cfg.rates.water_reset_ms;
+        world.advance(until_hold);
+        let held = fold(&world.events, &world.cfg.rates).body;
+        assert!(world.bits().away);
+        assert_eq!(held.fresh, world.cfg.rates.fresh_initial);
+        assert_eq!(held.prepee, 0);
+        drop(world);
+
+        let mut world = World::open(&dir, false).unwrap();
+        assert!(world.bits().away);
+        assert!(!world.bits().present());
+        world.advance(60_000);
+        let body = fold(&world.events, &world.cfg.rates).body;
+        assert!(world.bits().away);
+        assert_eq!(body.fresh, world.cfg.rates.fresh_initial);
+        assert_eq!(body.prepee, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accept_while_away_keeps_the_prompt() {
+        let dir = std::env::temp_dir().join(format!("recoup-demo-accept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut world = World::open(&dir, false).unwrap();
+        world.advance(20 * 60_000);
+        assert!(world.spoken.as_ref().is_some_and(|r| r.id == "film"));
+        world.set_locked(true);
+        assert!(world.bits().away);
+        world.accept("film", Choice::Ok);
+        assert!(!fold(&world.events, &world.cfg.rates).body.repair_film);
+        assert!(world.spoken.as_ref().is_some_and(|r| r.id == "film"));
+        world.set_locked(false);
+        world.set_input(false);
+        world.accept("film", Choice::Ok);
+        assert!(fold(&world.events, &world.cfg.rates).body.repair_film);
         let _ = fs::remove_dir_all(&dir);
     }
 }
