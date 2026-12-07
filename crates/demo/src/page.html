@@ -65,8 +65,10 @@ const promptEl = document.getElementById("prompt");
 const logEl = document.getElementById("log");
 let state = null;
 let inflight = 0;
+let reqSeq = 0;
 
 async function api(path, body) {
+  const seq = ++reqSeq;
   inflight++;
   try {
     const res = await fetch(path, body ? {
@@ -74,7 +76,9 @@ async function api(path, body) {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     } : undefined);
-    state = await res.json();
+    const json = await res.json();
+    if (seq !== reqSeq) return;
+    state = json;
     render();
   } finally {
     inflight--;

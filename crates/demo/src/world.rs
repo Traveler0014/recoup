@@ -78,16 +78,34 @@ impl World {
             }
             // 上次记下的墙钟和模型时间对齐时，停机这段按离开演进。
             // 对不齐就不编一段空档，避免把旧库的时间轴拉飞。
+            let mut stopped_gap = false;
             if let Some((at_ms, wall)) = read_clock(dir) {
                 if at_ms == saved_now {
                     let downtime = wall_ms().saturating_sub(wall).max(0);
                     if downtime > 0 {
                         events.push(Event::new(saved_now, EventKind::ProcessStopped));
                         now = saved_now.saturating_add(downtime);
+                        stopped_gap = true;
                     }
                 }
             }
             events.push(Event::new(now, EventKind::ProcessStarted));
+            if stopped_gap {
+                // ProcessStopped 会把折叠里的在场改成离开。不把当前样本写回去的话，
+                // 之后心跳对得上旧的 Presence，就只追加心跳，身体会一直按离开演进。
+                let bits = presence_from(
+                    &Sample {
+                        at_ms: now,
+                        screen_on,
+                        locked,
+                        fullscreen,
+                        idle_ms,
+                    },
+                    cfg.rates.input_window_ms,
+                    cfg.rates.session_gap_ms,
+                );
+                events.push(Event::new(now, EventKind::Presence(bits)));
+            }
         }
         let mut world = Self {
             cfg,
@@ -701,6 +719,10 @@ mod tests {
         assert!(dt >= 120_000 && dt < 121_000);
         let after = fold(&world.events, &world.cfg.rates).body.film;
         assert_eq!(after, before - 30 * dt / 1_000);
+        let mut world = world;
+        world.advance(60_000);
+        let later = fold(&world.events, &world.cfg.rates).body.film;
+        assert!(later > after);
         let _ = fs::remove_dir_all(&dir);
     }
 
