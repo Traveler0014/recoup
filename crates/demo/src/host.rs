@@ -223,7 +223,8 @@ fn fullscreen() -> bool {
         SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+        GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowLongW,
+        GetWindowThreadProcessId, IsIconic, IsZoomed, GWL_STYLE, WS_CAPTION,
     };
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -277,7 +278,8 @@ fn fullscreen() -> bool {
         if !GetMonitorInfoW(mon, &mut mi).as_bool() {
             return false;
         }
-        crate::fullscreen::client_covers_monitor(
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        crate::fullscreen::is_fullscreen(
             crate::fullscreen::Rect {
                 left: origin.x,
                 top: origin.y,
@@ -290,6 +292,8 @@ fn fullscreen() -> bool {
                 right: mi.rcMonitor.right,
                 bottom: mi.rcMonitor.bottom,
             },
+            IsZoomed(hwnd).as_bool(),
+            style & WS_CAPTION.0 != 0,
         )
     }
 }
