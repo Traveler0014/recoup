@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recoup 试跑</title>
+<style>
+  :root { color-scheme: light dark; font-family: "Segoe UI", "PingFang SC", sans-serif; }
+  body { margin: 0; padding: 24px; max-width: 880px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  p.note { margin: 0 0 16px; opacity: 0.75; }
+  .grid { display: grid; gap: 10px; }
+  .metric { display: grid; grid-template-columns: 7em 1fr 8em; gap: 8px; align-items: center; }
+  .bar { height: 8px; background: color-mix(in srgb, currentColor 15%, transparent); border-radius: 99px; }
+  .bar > span { display: block; height: 100%; border-radius: 99px; background: currentColor; }
+  .over { color: #b45309; }
+  section { margin: 18px 0; }
+  button, label.tog { margin: 4px 6px 4px 0; }
+  .prompt { padding: 12px 14px; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 10px; }
+  pre { white-space: pre-wrap; font-size: 12px; line-height: 1.45; }
+  .flags { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+</style>
+</head>
+<body>
+  <h1>身体模型试跑</h1>
+  <p class="note">这页把内部的六个数摊开，用来核对演进。按钮改的是样本和做功，不是直接改数值。接受烧屏之前先取消「键鼠」，否则这一拍会立刻关掉修复。模拟时间 <strong id="elapsed">00:00:00</strong></p>
+  <div id="metrics" class="grid"></div>
+  <section>
+    <div class="flags" id="flags"></div>
+  </section>
+  <section id="prompt" class="prompt">还没有开口。</section>
+  <p class="note" id="live-note" hidden></p>
+  <section>
+    <div id="manual">
+    <div>
+      <button data-ms="10000">走 10 秒</button>
+      <button data-ms="60000">走 1 分钟</button>
+      <button data-ms="600000">走 10 分钟</button>
+      <button data-ms="3600000">走 1 小时</button>
+      <label class="tog"><input id="auto" type="checkbox"> 按真实秒自动走</label>
+    </div>
+    <div>
+      <label class="tog"><input id="input" type="checkbox" checked> 键鼠</label>
+      <label class="tog"><input id="screen" type="checkbox" checked> 亮屏</label>
+      <label class="tog"><input id="lock" type="checkbox"> 锁屏</label>
+      <label class="tog"><input id="full" type="checkbox"> 全屏</label>
+      <label class="tog"><input id="debug" type="checkbox"> debug 记录</label>
+    </div>
+    </div>
+    <div>
+      <button id="sip">续一口</button>
+      <button id="cup">续一杯</button>
+      <button id="void">倒茶</button>
+    </div>
+    <p class="note" id="path"></p>
+  </section>
+  <section>
+    <h2 style="font-size:16px">最近的变化</h2>
+    <pre id="log"></pre>
+  </section>
+<script>
+const metrics = document.getElementById("metrics");
+const flags = document.getElementById("flags");
+const promptEl = document.getElementById("prompt");
+const logEl = document.getElementById("log");
+let state = null;
+let inflight = 0;
+let reqSeq = 0;
+
+async function api(path, body) {
+  const seq = ++reqSeq;
+  inflight++;
+  try {
+    const res = await fetch(path, body ? {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    } : undefined);
+    const json = await res.json();
+    if (seq !== reqSeq) return;
+    state = json;
+    render();
+  } finally {
+    inflight--;
+  }
+}
+
+function clock(ms) {
+  const total = Math.floor(ms / 1000);
+  const h = String(Math.floor(total / 3600)).padStart(2, "0");
+  const m = String(Math.floor((total % 3600) / 60)).padStart(2, "0");
+  const s = String(total % 60).padStart(2, "0");
+  return `${h}:${m}:${s}`;
+}
+
+function render() {
+  document.getElementById("elapsed").textContent = state.elapsed;
+  const manual = document.getElementById("manual");
+  const liveNote = document.getElementById("live-note");
+  if (state.live) {
+    manual.hidden = true;
+    liveNote.hidden = false;
+    const idle = Math.floor(state.idle_ms / 1000);
+    const screen = state.screen_known
+      ? "亮屏来自显示器电源通知"
+      : "亮屏还没收到电源通知，先当作亮着";
+    liveNote.textContent = `正在读这台电脑。空闲 ${idle} 秒。${screen}。锁屏和全屏每秒重读。喝水、倒茶和接受提示仍然可用。`;
+  } else {
+    manual.hidden = false;
+    liveNote.hidden = true;
+  }
+  document.getElementById("path").textContent = state.debug
+    ? "debug 写在 " + state.data_dir + "/debug.jsonl"
+    : "打开 debug 之后，变化会追加到 debug.jsonl";
+  document.getElementById("input").checked = state.input_held;
+  document.getElementById("screen").checked = state.presence.screen_on;
+  document.getElementById("lock").checked = state.presence.locked;
+  document.getElementById("full").checked = state.presence.fullscreen;
+  document.getElementById("debug").checked = state.debug;
+  metrics.innerHTML = state.metrics.map(m => {
+    const ratio = Math.max(0, Math.min(1, m.value / m.cap));
+    const hot = m.low_is_bad ? m.value < m.line : m.value > m.line;
+    return `<div class="metric ${hot ? "over" : ""}">
+      <div>${m.name}</div>
+      <div class="bar"><span style="width:${(ratio * 100).toFixed(1)}%"></span></div>
+      <div>${m.value.toFixed(1)} / ${m.cap.toFixed(0)} ${m.unit}</div>
+    </div>`;
+  }).join("");
+  const p = state.presence;
+  flags.innerHTML = [
+    ["在机器前", p.present],
+    ["键鼠算活动", p.active_input],
+    ["离开", p.away],
+    ["全屏", p.fullscreen],
+    ["烧屏在修", state.repair.film],
+    ["对焦在修", state.repair.cramp],
+    ["后台在修", state.repair.stuck],
+    ["边缘已够", state.edge_clear],
+  ].map(([k, v]) => `<span>${k}：${v ? "是" : "否"}</span>`).join("")
+    + `<span>休息表面：${state.surface ? state.surface.join("、") : "关"}</span>`;
+  if (state.spoken) {
+    promptEl.innerHTML = `<div>${state.spoken.text}</div>
+      <div style="margin-top:8px">
+        <button data-choice="ok">接受</button>
+        <button data-choice="dismiss">点掉</button>
+        ${state.spoken.id === "fresh" ? '<button data-choice="sip">一口</button><button data-choice="cup">一杯</button>' : ""}
+      </div>`;
+  } else {
+    promptEl.textContent = "这一拍没有开口。";
+  }
+  logEl.textContent = state.log_tail.map(row =>
+    `${clock(row.at_ms)}  ${row.channel}  ${row.before.toFixed(2)} → ${row.after.toFixed(2)}  ${row.reason}`
+  ).join("\n");
+}
+
+document.body.addEventListener("click", (ev) => {
+  const t = ev.target;
+  if (t.dataset.ms) api("/api/advance", { ms: Number(t.dataset.ms) });
+  if (t.dataset.choice && state.spoken) api("/api/accept", { id: state.spoken.id, choice: t.dataset.choice });
+});
+document.getElementById("input").addEventListener("change", (e) => {
+  if (state && state.live) return;
+  api("/api/input", { held: e.target.checked });
+});
+document.getElementById("screen").addEventListener("change", (e) => api("/api/screen", { on: e.target.checked }));
+document.getElementById("lock").addEventListener("change", (e) => api("/api/lock", { on: e.target.checked }));
+document.getElementById("full").addEventListener("change", (e) => api("/api/full", { on: e.target.checked }));
+document.getElementById("debug").addEventListener("change", (e) => api("/api/debug", { on: e.target.checked }));
+document.getElementById("sip").addEventListener("click", () => api("/api/tray", { action: "sip" }));
+document.getElementById("cup").addEventListener("click", () => api("/api/tray", { action: "cup" }));
+document.getElementById("void").addEventListener("click", () => api("/api/tray", { action: "void" }));
+document.getElementById("auto").addEventListener("change", (e) => {
+  if (e.target.checked) {
+    e.target._timer = setInterval(() => api("/api/advance", { ms: 1000 }), 1000);
+  } else {
+    clearInterval(e.target._timer);
+  }
+});
+api("/api/state").then(() => {
+  if (state && state.live) {
+    setInterval(() => {
+      if (inflight === 0) api("/api/state");
+    }, 1000);
+  }
+});
+</script>
+</body>
+</html>

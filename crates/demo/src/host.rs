@@ -1,0 +1,280 @@
+//! 这台 Windows 上的事实：空闲多久、是否锁屏、显示器是否亮着、前台是否全屏。
+//! 只采样，不决定人在不在。判定仍由 core 的 `presence_from` 做。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub struct Fact {
+    pub idle_ms: i64,
+    pub locked: bool,
+    pub screen_on: bool,
+    pub screen_known: bool,
+    pub fullscreen: bool,
+}
+
+static LOCKED: AtomicBool = AtomicBool::new(false);
+/// 收到过锁定或解锁通知之后，查询不能再把锁定清掉。
+static LOCK_NOTIFIED: AtomicBool = AtomicBool::new(false);
+static SCREEN_ON: AtomicBool = AtomicBool::new(true);
+static SCREEN_KNOWN: AtomicBool = AtomicBool::new(false);
+
+pub fn start() {
+    std::thread::spawn(|| {
+        if let Err(err) = window_thread() {
+            eprintln!("显示器电源通知没挂上，亮屏先当作亮着：{err}");
+        }
+    });
+}
+
+pub fn poll() -> Fact {
+    Fact {
+        idle_ms: idle_ms(),
+        locked: locked_now(),
+        screen_on: SCREEN_ON.load(Ordering::Relaxed),
+        screen_known: SCREEN_KNOWN.load(Ordering::Relaxed),
+        fullscreen: fullscreen(),
+    }
+}
+
+fn window_thread() -> Result<(), String> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Power::RegisterPowerSettingNotification;
+    use windows::Win32::System::RemoteDesktop::{
+        WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
+        TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, HWND_MESSAGE, MSG, PBT_POWERSETTINGCHANGE,
+        WINDOW_EX_STYLE, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
+        WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    };
+
+    unsafe extern "system" fn wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe {
+            if msg == WM_POWERBROADCAST && wparam.0 == PBT_POWERSETTINGCHANGE as usize {
+                if let Some(on) = display_on(lparam) {
+                    SCREEN_ON.store(on, Ordering::Relaxed);
+                    SCREEN_KNOWN.store(true, Ordering::Relaxed);
+                }
+                return LRESULT(1);
+            }
+            if msg == WM_WTSSESSION_CHANGE {
+                match wparam.0 as u32 {
+                    WTS_SESSION_LOCK => {
+                        LOCKED.store(true, Ordering::Relaxed);
+                        LOCK_NOTIFIED.store(true, Ordering::Relaxed);
+                    }
+                    WTS_SESSION_UNLOCK => {
+                        LOCKED.store(false, Ordering::Relaxed);
+                        LOCK_NOTIFIED.store(true, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    }
+
+    unsafe {
+        let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let class = w!("RecoupDemoHost");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance.into(),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        if RegisterClassW(&wc) == 0 {
+            return Err("窗口类注册失败".into());
+        }
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            w!("recoup-demo"),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_err() {
+            eprintln!("锁屏通知没挂上，改为每秒查询会话状态");
+        }
+        // GUID_CONSOLE_DISPLAY_STATE：0 关，1 开，2 变暗。变暗仍算亮着。
+        let guid = windows::core::GUID::from_u128(0x6FE69556_704A_47A0_8F24_C28D936FDA47);
+        if RegisterPowerSettingNotification(hwnd.into(), &guid, DEVICE_NOTIFY_WINDOW_HANDLE)
+            .is_err()
+        {
+            return Err("RegisterPowerSettingNotification 失败".into());
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
+
+fn display_on(lparam: windows::Win32::Foundation::LPARAM) -> Option<bool> {
+    use windows::Win32::System::Power::POWERBROADCAST_SETTING;
+    unsafe {
+        if lparam.0 == 0 {
+            return None;
+        }
+        let setting = &*(lparam.0 as *const POWERBROADCAST_SETTING);
+        if setting.DataLength < 4 {
+            return None;
+        }
+        let state = std::ptr::read_unaligned(setting.Data.as_ptr() as *const u32);
+        Some(state != 0)
+    }
+}
+
+fn idle_ms() -> i64 {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    unsafe {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if !GetLastInputInfo(&mut info).as_bool() {
+            return 0;
+        }
+        GetTickCount().wrapping_sub(info.dwTime) as i64
+    }
+}
+
+struct SessionQuery {
+    /// `WTSSessionInfoEx` 的锁定标志。未知时为 `None`。
+    lock_flag: Option<bool>,
+    /// 会话已断开。本机 Win+L 不会走到这里，会话仍是 Active。
+    disconnected: bool,
+}
+
+fn locked_now() -> bool {
+    let session = query_session();
+    let locked = if LOCK_NOTIFIED.load(Ordering::Relaxed) {
+        LOCKED.load(Ordering::Relaxed)
+    } else {
+        session.as_ref().and_then(|s| s.lock_flag).unwrap_or(false)
+    };
+    locked || session.is_some_and(|s| s.disconnected)
+}
+
+fn query_session() -> Option<SessionQuery> {
+    use windows::Win32::System::RemoteDesktop::{
+        ProcessIdToSessionId, WTSDisconnected, WTSFreeMemory, WTSQuerySessionInformationW,
+        WTSSessionInfoEx, WTSINFOEXW, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK,
+    };
+    unsafe {
+        let mut sid = 0u32;
+        if ProcessIdToSessionId(std::process::id(), &mut sid).is_err() {
+            return None;
+        }
+        let mut buf = windows::core::PWSTR::null();
+        let mut len = 0u32;
+        if WTSQuerySessionInformationW(None, sid, WTSSessionInfoEx, &mut buf, &mut len).is_err()
+            || buf.is_null()
+            || (len as usize) < std::mem::size_of::<WTSINFOEXW>()
+        {
+            if !buf.is_null() {
+                WTSFreeMemory(buf.0 as *mut core::ffi::c_void);
+            }
+            return None;
+        }
+        let info = *(buf.0 as *const WTSINFOEXW);
+        WTSFreeMemory(buf.0 as *mut core::ffi::c_void);
+        if info.Level != 1 {
+            return None;
+        }
+        let level = info.Data.WTSInfoExLevel1;
+        // Windows 8 及以后：0 锁定，1 解锁。Windows 7 这两个值是反的，这里不照顾。
+        let lock_flag = match level.SessionFlags as u32 {
+            WTS_SESSIONSTATE_LOCK => Some(true),
+            WTS_SESSIONSTATE_UNLOCK => Some(false),
+            _ => None,
+        };
+        Some(SessionQuery {
+            lock_flag,
+            disconnected: level.SessionState == WTSDisconnected,
+        })
+    }
+}
+
+fn fullscreen() -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_PRESENTATION_MODE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsZoomed, GWL_STYLE, WS_CAPTION,
+    };
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == std::process::id() {
+            return false;
+        }
+        if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+            return false;
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if style & WS_CAPTION.0 != 0 {
+            return false;
+        }
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut buf);
+        if n > 0 {
+            let class = String::from_utf16_lossy(&buf[..n as usize]);
+            if matches!(
+                class.as_str(),
+                "Progman"
+                    | "WorkerW"
+                    | "Shell_TrayWnd"
+                    | "Shell_SecondaryTrayWnd"
+                    | "SysListView32"
+            ) {
+                return false;
+            }
+        }
+        if matches!(SHQueryUserNotificationState(), Ok(QUNS_PRESENTATION_MODE)) {
+            return true;
+        }
+        let mut wr = RECT::default();
+        if GetWindowRect(hwnd, &mut wr).is_err() {
+            return false;
+        }
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return false;
+        }
+        let ww = wr.right - wr.left;
+        let wh = wr.bottom - wr.top;
+        let mw = mi.rcMonitor.right - mi.rcMonitor.left;
+        let mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        ww >= mw && wh >= mh && mw > 0 && mh > 0
+    }
+}
