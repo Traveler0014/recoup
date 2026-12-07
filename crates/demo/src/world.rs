@@ -25,6 +25,10 @@ pub struct World {
     pub prompts: Vec<PromptRecord>,
     pub spoken: Option<Request>,
     pub debug: bool,
+    /// 为真时键鼠、亮屏、锁屏、全屏来自这台电脑，不走页面上的开关。
+    pub live: bool,
+    /// 是否已经收到过显示器电源通知。没收到时亮屏只是先当作亮着。
+    pub screen_known: bool,
     pub logged_pulses: usize,
     data_dir: PathBuf,
     store: Store,
@@ -86,6 +90,8 @@ impl World {
             prompts: Vec::new(),
             spoken: None,
             debug,
+            live: false,
+            screen_known: false,
             logged_pulses: 0,
             data_dir: dir.to_path_buf(),
             store,
@@ -151,6 +157,38 @@ impl World {
         self.settle();
     }
 
+    /// 用这一拍从操作系统读到的样本推进时间。空闲时间用采样值，不再按「键鼠按着」清零。
+    pub fn observe(
+        &mut self,
+        now_ms: i64,
+        idle_ms: i64,
+        screen_on: bool,
+        screen_known: bool,
+        locked: bool,
+        fullscreen: bool,
+    ) {
+        if now_ms < self.now {
+            return;
+        }
+        self.input_held = false;
+        self.idle_ms = idle_ms.max(0);
+        self.screen_on = screen_on;
+        self.screen_known = screen_known;
+        self.locked = locked;
+        self.fullscreen = fullscreen;
+        let bits = self.bits();
+        let same = self.events.iter().rev().find_map(|ev| match &ev.kind {
+            EventKind::Presence(p) => Some(*p),
+            _ => None,
+        }) == Some(bits);
+        if now_ms == self.now && same {
+            return;
+        }
+        self.now = now_ms;
+        self.mark_time();
+        self.settle();
+    }
+
     pub fn set_debug(&mut self, on: bool) {
         self.debug = on;
         if on {
@@ -188,6 +226,8 @@ impl World {
             "now_ms": self.now,
             "elapsed": format_elapsed(self.now),
             "debug": self.debug,
+            "live": self.live,
+            "screen_known": self.screen_known,
             "data_dir": self.data_dir.display().to_string(),
             "input_held": self.input_held,
             "idle_ms": self.idle_ms,
@@ -604,6 +644,23 @@ mod tests {
         world.set_input(false);
         world.accept("film", Choice::Ok);
         assert!(fold(&world.events, &world.cfg.rates).body.repair_film);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn observe_keeps_sampled_idle() {
+        let dir = std::env::temp_dir().join(format!("recoup-demo-live-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut world = World::open(&dir, false).unwrap();
+        world.live = true;
+        world.observe(1_000, 25_000, true, true, false, false);
+        assert_eq!(world.idle_ms, 25_000);
+        assert!(!world.bits().active_input);
+        assert!(world.bits().present());
+        assert!(!world.bits().away);
+        world.observe(2_000, 25_000, true, true, true, false);
+        assert!(world.bits().locked);
+        assert!(world.bits().away);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -29,7 +29,9 @@
     <div class="flags" id="flags"></div>
   </section>
   <section id="prompt" class="prompt">还没有开口。</section>
+  <p class="note" id="live-note" hidden></p>
   <section>
+    <div id="manual">
     <div>
       <button data-ms="10000">走 10 秒</button>
       <button data-ms="60000">走 1 分钟</button>
@@ -43,6 +45,7 @@
       <label class="tog"><input id="lock" type="checkbox"> 锁屏</label>
       <label class="tog"><input id="full" type="checkbox"> 全屏</label>
       <label class="tog"><input id="debug" type="checkbox"> debug 记录</label>
+    </div>
     </div>
     <div>
       <button id="sip">续一口</button>
@@ -82,6 +85,20 @@ function clock(ms) {
 
 function render() {
   document.getElementById("elapsed").textContent = state.elapsed;
+  const manual = document.getElementById("manual");
+  const liveNote = document.getElementById("live-note");
+  if (state.live) {
+    manual.hidden = true;
+    liveNote.hidden = false;
+    const idle = Math.floor(state.idle_ms / 1000);
+    const screen = state.screen_known
+      ? "亮屏来自显示器电源通知"
+      : "亮屏还没收到电源通知，先当作亮着";
+    liveNote.textContent = `正在读这台电脑。空闲 ${idle} 秒。${screen}。锁屏和全屏每秒重读。喝水、倒茶和接受提示仍然可用。`;
+  } else {
+    manual.hidden = false;
+    liveNote.hidden = true;
+  }
   document.getElementById("path").textContent = state.debug
     ? "debug 写在 " + state.data_dir + "/debug.jsonl"
     : "打开 debug 之后，变化会追加到 debug.jsonl";
@@ -131,7 +148,10 @@ document.body.addEventListener("click", (ev) => {
   if (t.dataset.ms) api("/api/advance", { ms: Number(t.dataset.ms) });
   if (t.dataset.choice && state.spoken) api("/api/accept", { id: state.spoken.id, choice: t.dataset.choice });
 });
-document.getElementById("input").addEventListener("change", (e) => api("/api/input", { held: e.target.checked }));
+document.getElementById("input").addEventListener("change", (e) => {
+  if (state && state.live) return;
+  api("/api/input", { held: e.target.checked });
+});
 document.getElementById("screen").addEventListener("change", (e) => api("/api/screen", { on: e.target.checked }));
 document.getElementById("lock").addEventListener("change", (e) => api("/api/lock", { on: e.target.checked }));
 document.getElementById("full").addEventListener("change", (e) => api("/api/full", { on: e.target.checked }));

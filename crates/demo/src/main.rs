@@ -1,5 +1,7 @@
-//! 临时试跑页。`cargo run -p recoup-demo` 在 Windows 和 Linux 上都能开。
+//! 临时试跑页。Windows 上默认读取这台电脑的键鼠、锁屏、亮屏和全屏。
 
+#[cfg(windows)]
+mod host;
 mod world;
 
 use std::io::{Read, Write};
@@ -14,12 +16,16 @@ const PAGE: &str = include_str!("page.html");
 
 fn main() {
     let mut debug = false;
+    let mut no_debug = false;
+    let mut manual = false;
     let mut port = 8732u16;
-    let mut dir = PathBuf::from("recoup-demo-data");
+    let mut dir = default_dir();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--debug" => debug = true,
+            "--no-debug" => no_debug = true,
+            "--manual" => manual = true,
             "--port" => port = args.next().and_then(|s| s.parse().ok()).unwrap_or(port),
             "--dir" => {
                 if let Some(p) = args.next() {
@@ -28,20 +34,36 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "cargo run -p recoup-demo -- [--debug] [--port 8732] [--dir recoup-demo-data]"
+                    "recoup-demo [--manual] [--debug] [--no-debug] [--port 8732] [--dir 目录]"
                 );
+                println!("Windows 上默认读取这台电脑的键鼠、锁屏、亮屏和全屏，并打开试跑页。");
+                println!("--manual 改回页面上的开关，不读本机。");
                 return;
             }
             _ => eprintln!("忽略未知参数 {arg}"),
         }
     }
-    let world = match World::open(&dir, debug) {
+    let live = cfg!(windows) && !manual;
+    if live && !no_debug {
+        debug = true;
+    }
+    if no_debug {
+        debug = false;
+    }
+    let mut world = match World::open(&dir, debug) {
         Ok(w) => w,
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1);
         }
     };
+    world.live = live;
+    #[cfg(windows)]
+    if live {
+        println!("正在读这台 Windows：键鼠空闲、锁屏、全屏。");
+        println!("亮屏在收到显示器电源通知之前，先当作亮着。");
+        host::start();
+    }
     let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => l,
         Err(e) => {
@@ -56,6 +78,11 @@ fn main() {
     println!("debug 日志 {}/debug.jsonl", world.data_dir().display());
     open_browser(&url);
     let world = Arc::new(Mutex::new(world));
+    #[cfg(windows)]
+    if live {
+        let world = Arc::clone(&world);
+        std::thread::spawn(move || live_loop(world));
+    }
     for conn in listener.incoming() {
         let Ok(conn) = conn else { continue };
         let world = Arc::clone(&world);
@@ -96,6 +123,14 @@ fn handle(mut stream: TcpStream, world: &Mutex<World>) -> std::io::Result<()> {
 
 fn dispatch(world: &mut World, method: &str, path: &str, body: &str) -> serde_json::Value {
     if method == "GET" && path == "/api/state" {
+        return world.state();
+    }
+    if world.live
+        && matches!(
+            path,
+            "/api/advance" | "/api/input" | "/api/screen" | "/api/lock" | "/api/full"
+        )
+    {
         return world.state();
     }
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or(serde_json::json!({}));
@@ -141,6 +176,33 @@ fn write_response(stream: &mut TcpStream, content_type: &str, body: &[u8]) -> st
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)?;
     Ok(())
+}
+
+fn default_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("recoup-demo-data")))
+        .unwrap_or_else(|| PathBuf::from("recoup-demo-data"))
+}
+
+#[cfg(windows)]
+fn live_loop(world: Arc<Mutex<World>>) {
+    let started = std::time::Instant::now();
+    loop {
+        let fact = host::poll();
+        let elapsed = started.elapsed().as_millis() as i64;
+        if let Ok(mut world) = world.lock() {
+            world.observe(
+                elapsed,
+                fact.idle_ms,
+                fact.screen_on,
+                fact.screen_known,
+                fact.locked,
+                fact.fullscreen,
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 fn open_browser(url: &str) {
