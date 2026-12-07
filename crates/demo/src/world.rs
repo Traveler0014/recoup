@@ -40,7 +40,8 @@ impl World {
         let store = Store::open(&dir.join("body.sqlite")).map_err(|e| e.to_string())?;
         let mut events = store.events().map_err(|e| e.to_string())?;
         let cfg = Config::builtin();
-        let now = events.last().map(|e| e.at_ms).unwrap_or(0);
+        let saved_now = events.last().map(|e| e.at_ms).unwrap_or(0);
+        let mut now = saved_now;
         let new_from = events.len();
         let mut screen_on = true;
         let mut locked = false;
@@ -73,6 +74,17 @@ impl World {
                     idle_ms = cfg.rates.session_gap_ms;
                 } else if !input_held {
                     idle_ms = cfg.rates.input_window_ms;
+                }
+            }
+            // 上次记下的墙钟和模型时间对齐时，停机这段按离开演进。
+            // 对不齐就不编一段空档，避免把旧库的时间轴拉飞。
+            if let Some((at_ms, wall)) = read_clock(dir) {
+                if at_ms == saved_now {
+                    let downtime = wall_ms().saturating_sub(wall).max(0);
+                    if downtime > 0 {
+                        events.push(Event::new(saved_now, EventKind::ProcessStopped));
+                        now = saved_now.saturating_add(downtime);
+                    }
                 }
             }
             events.push(Event::new(now, EventKind::ProcessStarted));
@@ -384,6 +396,9 @@ impl World {
         for ev in &self.events[from..] {
             self.store.append(ev).ok();
         }
+        if from < self.events.len() {
+            remember_clock(&self.data_dir, self.now);
+        }
     }
 
     fn append_debug(&mut self) {
@@ -558,6 +573,25 @@ fn reason_name(reason: Reason) -> &'static str {
     }
 }
 
+fn wall_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn read_clock(dir: &Path) -> Option<(i64, i64)> {
+    let text = fs::read_to_string(dir.join("clock.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some((v.get("at_ms")?.as_i64()?, v.get("wall_ms")?.as_i64()?))
+}
+
+fn remember_clock(dir: &Path, at_ms: i64) {
+    let text = format!("{{\"at_ms\":{at_ms},\"wall_ms\":{}}}\n", wall_ms());
+    let _ = fs::write(dir.join("clock.json"), text);
+}
+
 fn format_elapsed(ms: i64) -> String {
     let total = ms / 1000;
     let h = total / 3600;
@@ -644,6 +678,29 @@ mod tests {
         world.set_input(false);
         world.accept("film", Choice::Ok);
         assert!(fold(&world.events, &world.cfg.rates).body.repair_film);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reopen_evolves_stopped_time_as_away() {
+        let dir = std::env::temp_dir().join(format!("recoup-demo-clock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut world = World::open(&dir, false).unwrap();
+        world.advance(20 * 60_000);
+        let at = world.now;
+        let before = fold(&world.events, &world.cfg.rates).body.film;
+        drop(world);
+        let wall = wall_ms() - 120_000;
+        fs::write(
+            dir.join("clock.json"),
+            format!("{{\"at_ms\":{at},\"wall_ms\":{wall}}}\n"),
+        )
+        .unwrap();
+        let world = World::open(&dir, false).unwrap();
+        let dt = world.now - at;
+        assert!(dt >= 120_000 && dt < 121_000);
+        let after = fold(&world.events, &world.cfg.rates).body.film;
+        assert_eq!(after, before - 30 * dt / 1_000);
         let _ = fs::remove_dir_all(&dir);
     }
 

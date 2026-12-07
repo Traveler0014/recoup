@@ -64,15 +64,21 @@ const flags = document.getElementById("flags");
 const promptEl = document.getElementById("prompt");
 const logEl = document.getElementById("log");
 let state = null;
+let inflight = 0;
 
 async function api(path, body) {
-  const res = await fetch(path, body ? {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  } : undefined);
-  state = await res.json();
-  render();
+  inflight++;
+  try {
+    const res = await fetch(path, body ? {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    } : undefined);
+    state = await res.json();
+    render();
+  } finally {
+    inflight--;
+  }
 }
 
 function clock(ms) {
@@ -166,7 +172,13 @@ document.getElementById("auto").addEventListener("change", (e) => {
     clearInterval(e.target._timer);
   }
 });
-api("/api/state");
+api("/api/state").then(() => {
+  if (state && state.live) {
+    setInterval(() => {
+      if (inflight === 0) api("/api/state");
+    }, 1000);
+  }
+});
 </script>
 </body>
 </html>

@@ -188,12 +188,15 @@ fn default_dir() -> PathBuf {
 #[cfg(windows)]
 fn live_loop(world: Arc<Mutex<World>>) {
     let started = std::time::Instant::now();
+    // 模型时间接着上次存下的时刻走，不用进程启动后的毫秒数。
+    // 启动后的毫秒数比存档小的时候，observe 会整段丢掉。
+    let base = world.lock().ok().map(|w| w.now).unwrap_or(0);
     loop {
         let fact = host::poll();
         let elapsed = started.elapsed().as_millis() as i64;
         if let Ok(mut world) = world.lock() {
             world.observe(
-                elapsed,
+                base.saturating_add(elapsed),
                 fact.idle_ms,
                 fact.screen_on,
                 fact.screen_known,
