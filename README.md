@@ -66,6 +66,7 @@ trusted_mode = true    # 只记账，不遮挡
 | 信号与证据级别 | [信号参考](docs/reference/signals.md) |
 | 进程、窗口、线程、文件 | [运行时参考](docs/reference/runtime.md) |
 | 设计取舍 | [设计说明](docs/explanation/design.md) |
+| 身体模型（方案，尚未实现） | [身体模型](docs/explanation/body.md) |
 | 一次休息的完整流程 | [休息生命周期](docs/explanation/break-lifecycle.md) |
 | 已拍板的决策 | [决策记录](docs/explanation/decisions.md) |
 | WebView2 透明层验证 | [Spike](docs/explanation/spike-webview-transparent.md) |
