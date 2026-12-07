@@ -12,6 +12,8 @@ pub struct Fact {
 }
 
 static LOCKED: AtomicBool = AtomicBool::new(false);
+/// 收到过锁定或解锁通知之后，查询不能再把锁定清掉。
+static LOCK_NOTIFIED: AtomicBool = AtomicBool::new(false);
 static SCREEN_ON: AtomicBool = AtomicBool::new(true);
 static SCREEN_KNOWN: AtomicBool = AtomicBool::new(false);
 
@@ -26,7 +28,7 @@ pub fn start() {
 pub fn poll() -> Fact {
     Fact {
         idle_ms: idle_ms(),
-        locked: session_locked().unwrap_or_else(|| LOCKED.load(Ordering::Relaxed)),
+        locked: locked_now(),
         screen_on: SCREEN_ON.load(Ordering::Relaxed),
         screen_known: SCREEN_KNOWN.load(Ordering::Relaxed),
         fullscreen: fullscreen(),
@@ -45,6 +47,7 @@ fn window_thread() -> Result<(), String> {
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
         TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, HWND_MESSAGE, MSG, PBT_POWERSETTINGCHANGE,
         WINDOW_EX_STYLE, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
+        WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
     };
 
     unsafe extern "system" fn wndproc(
@@ -63,8 +66,14 @@ fn window_thread() -> Result<(), String> {
             }
             if msg == WM_WTSSESSION_CHANGE {
                 match wparam.0 as u32 {
-                    0x7 => LOCKED.store(true, Ordering::Relaxed),
-                    0x8 => LOCKED.store(false, Ordering::Relaxed),
+                    WTS_SESSION_LOCK => {
+                        LOCKED.store(true, Ordering::Relaxed);
+                        LOCK_NOTIFIED.store(true, Ordering::Relaxed);
+                    }
+                    WTS_SESSION_UNLOCK => {
+                        LOCKED.store(false, Ordering::Relaxed);
+                        LOCK_NOTIFIED.store(true, Ordering::Relaxed);
+                    }
                     _ => {}
                 }
             }
@@ -148,10 +157,27 @@ fn idle_ms() -> i64 {
     }
 }
 
-fn session_locked() -> Option<bool> {
+struct SessionQuery {
+    /// `WTSSessionInfoEx` 的锁定标志。未知时为 `None`。
+    lock_flag: Option<bool>,
+    /// 会话已断开。本机 Win+L 不会走到这里，会话仍是 Active。
+    disconnected: bool,
+}
+
+fn locked_now() -> bool {
+    let session = query_session();
+    let locked = if LOCK_NOTIFIED.load(Ordering::Relaxed) {
+        LOCKED.load(Ordering::Relaxed)
+    } else {
+        session.as_ref().and_then(|s| s.lock_flag).unwrap_or(false)
+    };
+    locked || session.is_some_and(|s| s.disconnected)
+}
+
+fn query_session() -> Option<SessionQuery> {
     use windows::Win32::System::RemoteDesktop::{
-        ProcessIdToSessionId, WTSConnectState, WTSDisconnected, WTSFreeMemory,
-        WTSQuerySessionInformationW, WTS_CONNECTSTATE_CLASS, WTS_INFO_CLASS,
+        ProcessIdToSessionId, WTSDisconnected, WTSFreeMemory, WTSQuerySessionInformationW,
+        WTSSessionInfoEx, WTSINFOEXW, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK,
     };
     unsafe {
         let mut sid = 0u32;
@@ -160,22 +186,31 @@ fn session_locked() -> Option<bool> {
         }
         let mut buf = windows::core::PWSTR::null();
         let mut len = 0u32;
-        if WTSQuerySessionInformationW(
-            None,
-            sid,
-            WTS_INFO_CLASS(WTSConnectState.0),
-            &mut buf,
-            &mut len,
-        )
-        .is_err()
+        if WTSQuerySessionInformationW(None, sid, WTSSessionInfoEx, &mut buf, &mut len).is_err()
             || buf.is_null()
+            || (len as usize) < std::mem::size_of::<WTSINFOEXW>()
         {
+            if !buf.is_null() {
+                WTSFreeMemory(buf.0 as *mut core::ffi::c_void);
+            }
             return None;
         }
-        let state = *(buf.0 as *const i32);
+        let info = *(buf.0 as *const WTSINFOEXW);
         WTSFreeMemory(buf.0 as *mut core::ffi::c_void);
-        let _ = WTS_CONNECTSTATE_CLASS::default();
-        Some(state == WTSDisconnected.0)
+        if info.Level != 1 {
+            return None;
+        }
+        let level = info.Data.WTSInfoExLevel1;
+        // Windows 8 及以后：0 锁定，1 解锁。Windows 7 这两个值是反的，这里不照顾。
+        let lock_flag = match level.SessionFlags as u32 {
+            WTS_SESSIONSTATE_LOCK => Some(true),
+            WTS_SESSIONSTATE_UNLOCK => Some(false),
+            _ => None,
+        };
+        Some(SessionQuery {
+            lock_flag,
+            disconnected: level.SessionState == WTSDisconnected,
+        })
     }
 }
 
