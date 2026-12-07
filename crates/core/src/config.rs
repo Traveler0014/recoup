@@ -87,8 +87,8 @@ impl Config {
                 fresh_cap: 2_000 * MILLI,
                 prepee_cap: 500 * MILLI,
                 fresh_initial: 1_500 * MILLI,
-                // 有键鼠时 3/2，大约 20 分钟到 60 点。
-                film_rise_per_s: 33,
+                // 有键鼠时 3/2。34 让 20 分钟的整数切片过 60 点；33 会停在 59.4。
+                film_rise_per_s: 34,
                 film_input_mul_num: 3,
                 film_input_mul_den: 2,
                 film_fs_mul_num: 3,

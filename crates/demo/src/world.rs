@@ -524,7 +524,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("recoup-demo-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let mut world = World::open(&dir, true).unwrap();
-        world.advance(25 * 60_000);
+        world.advance(20 * 60_000);
         let body = fold(&world.events, &world.cfg.rates).body;
         assert!(body.film >= world.cfg.lines.film_line);
         assert!(world.spoken.as_ref().is_some_and(|r| r.id == "film"));
@@ -537,7 +537,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("recoup-demo-repair-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let mut world = World::open(&dir, true).unwrap();
-        world.advance(25 * 60_000);
+        world.advance(20 * 60_000);
         world.set_input(false);
         assert!(!world.bits().active_input);
         assert!(world.bits().present());
