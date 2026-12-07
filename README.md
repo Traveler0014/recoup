@@ -10,7 +10,7 @@ Windows 11 双屏实机验证过；Linux 上可以运行全部核心测试。
 
 | 能力 | 状态 |
 |---|---|
-| 账本 / 调度 / 自适应 / 回放 / 周报 | 可用，165 个测试 |
+| 账本 / 调度 / 自适应 / 回放 / 周报 | 可用，176 个测试 |
 | 配置：TOML、严格校验、来源追踪、热重载 | 可用 |
 | 信号：idle、锁屏、显示器电源通知、全屏抑制 | 实机验证 |
 | 原生控制平面：预告条、角落 HUD、`dim` 面 | 实机验证 |
@@ -66,8 +66,8 @@ trusted_mode = true    # 只记账，不遮挡
 | 信号与证据级别 | [信号参考](docs/reference/signals.md) |
 | 进程、窗口、线程、文件 | [运行时参考](docs/reference/runtime.md) |
 | 设计取舍 | [设计说明](docs/explanation/design.md) |
-| 身体模型（方案，尚未实现） | [身体模型](docs/explanation/body.md) |
-| core 与触发器怎么拆（尚未实现） | [架构](docs/explanation/architecture.md) |
+| 代码怎么拆 | [架构](docs/explanation/architecture.md) |
+| 身体模型 | 未定，见 [身体模型](docs/explanation/body.md) |
 | 一次休息的完整流程 | [休息生命周期](docs/explanation/break-lifecycle.md) |
 | 已拍板的决策 | [决策记录](docs/explanation/decisions.md) |
 | WebView2 透明层验证 | [Spike](docs/explanation/spike-webview-transparent.md) |

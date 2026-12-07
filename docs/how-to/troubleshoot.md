@@ -24,7 +24,7 @@ recoup bench --stall
 
 | 可能原因 | 检查方式 |
 |---|---|
-| `trusted_mode = true` | 该模式不遮挡屏幕，只显示 HUD。默认是 `false` |
+| `trusted_mode = true` | 该模式不压暗、不眨眼。预告条和休息期间的 HUD 仍在。默认是 `false` |
 | 处于全屏、演示或托盘暂停 | `recoup watch` 里应有 `suppression enter` |
 | 人不在键鼠前 | idle 超过 15 秒时不会弹提醒 |
 | 会话刚开始 | 前 60 秒不提醒 |
@@ -64,7 +64,7 @@ recoup selftest
 ## 按了键没有反应
 
 - 预告期可用的键：推后键（默认 `F8`）、应急出口。长按结束键只在休息计时期间有效。
-- 被接受的动作会在条上显示一句确认（「已推后 5 分钟」）。没有出现确认说明这次按键
+- 被接受的动作会在条上显示一句确认（「已推后 5m」）。没有出现确认说明这次按键
   没有被接受：可能不在对应阶段，或推后次数已用完。
 - 键名来自配置：`interaction.postpone.key`、`interaction.hold_dismiss.key`、
   `interaction.emergency`。条上的提示用的是配置里的名字。
@@ -115,8 +115,10 @@ Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name Rec
 先备份：
 
 ```powershell
-Copy-Item "$env:LOCALAPPDATA\recoup\recoup.sqlite" "$env:TEMP\recoup-backup.sqlite"
+Copy-Item "$env:USERPROFILE\.local\share\recoup\recoup.sqlite" "$env:TEMP\recoup-backup.sqlite"
 ```
+
+这是默认 `data_dir`。配置里改过 `general.data_dir` 时，复制那个目录下的 `recoup.sqlite`。库正在写入时，把旁边的 `-wal` 和 `-shm` 一起复制。
 
 然后：
 

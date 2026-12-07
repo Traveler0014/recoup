@@ -82,13 +82,13 @@ Get-ScheduledTask | Where-Object { $_.TaskName -like '*FadeTop*' } | Disable-Sch
 & "$env:LOCALAPPDATA\Recoup\recoup.exe" report
 ```
 
-报告按 `trusted_mode` 分成「基线」和「干预」两段，并直接给出 A1/A2/A3 判定。
+报告按 `trusted_mode` 分成「基线（只记账）」和「干预（严格）」两段，并直接给出 A1/A2/A3 判定。
 
 | 指标 | 位置 | 说明 |
 |---|---|---|
 | 债峰值与被清空次数 | 「债」一行 | 清空时是否伴随离席 |
 | 跳过率与理由分布 | 「跳过」一行 | 高频跳过说明提醒时机不合适 |
-| 强证据 / 弱证据离席 | 「离席」一行 | 强证据才清零连续段 |
+| 强证据 / 弱证据离席 | 「离席」一行 | 强证据是锁屏或熄屏，才能清零连续段。弱证据次数里也包含 `away_s = 0` 的结算 |
 | 最长连续未有效休息 | 同名一行 | 周报头号数字 |
 | 区间重叠被拒 | 数据质量 | 大于 0 表示采集层区间划分出错 |
 
@@ -115,7 +115,7 @@ recoup replay --hours 24 --assume away
 - 备份 `data_dir\recoup.sqlite`。
 - 根据报告调整：
   - 跳过集中在「正想到关键处」：把 `interaction.pre_announce` 调长，或打开 `natural_pause`。
-  - 跳过集中在「开会」：提高 `ledger.base_interval`，或使用 `trusted_mode = true`。
+  - 跳过集中在「开会」：把对应层的 `when.every` 或 `when.work_continuous` 调长，或使用 `trusted_mode = true`。`ledger.base_interval` 不参与调度。
   - 长休息总不达标：确认锁屏 / 熄屏信号可用，并养成离开时 `Win+L` 的习惯。
 
 ## 7. 一周内可以改配置

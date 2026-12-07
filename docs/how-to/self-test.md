@@ -25,7 +25,7 @@
 
 | 输出 | 通过标准 | 不通过时 |
 |---|---|---|
-| `[配置] 字段 … 0 错误 0 警告` | 0 错误。警告可接受 | 按 `文件:行:列` 修配置 |
+| `[配置] 字段 … 0 错误，0 警告` | 0 错误。警告可接受 | 按 `文件:行:列` 修配置 |
 | `[数据] 写入探测 可用` | 显示可用 | 检查目录权限与磁盘 |
 | `[信号] idle … 秒` | 有数字 | 无数字时检查会话类型 |
 | `[信号] 锁屏` | `是` 或 `否`，并有 `锁屏原始值` | 对照原始值确认读的是当前 session |
@@ -54,10 +54,11 @@
 
 | 动作 | 应看到 |
 |---|---|
-| 按 `Win+L`，等 2 秒再解锁 | `lock on` → `lock off`，随后 `away_observed`（强证据） |
-| 让显示器自动熄灭，再唤醒 | `display on → off` → `display on` |
-| 全屏播放视频，再退出 | `suppression enter(fullscreen)` → `suppression exit` |
-| 不操作 10 分钟 | idle 档位上升，出现 `away_observed`（弱证据） |
+| 按 `Win+L`，等 2 秒再解锁 | `lock on`，然后 `lock off`。两秒不够写出 `away_observed` |
+| 锁屏或离开超过 2 分钟，再回来碰键鼠 | `away_observed`（强证据）。时长门槛是 `ledger.self_initiated_min`，事件在离开结束时写 |
+| 让显示器自动熄灭，再唤醒 | `display on → off` 或 `display on → dimmed`，然后再回到 `on`。`off` 和 `dimmed` 都是强证据 |
+| 全屏播放视频，再退出 | `suppression enter(fullscreen)`，然后 `suppression exit` |
+| 停手超过 2 分钟，再碰键鼠 | idle 档位上升。回来之后出现 `away_observed`（弱证据）。人还没回来时这条事件还没写 |
 
 弱证据只还债，不清零「连续未有效休息」。
 

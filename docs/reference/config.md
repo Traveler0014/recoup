@@ -39,7 +39,7 @@
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `base_interval` | `"30m"` | 基础工作间隔。调度器用它和 `unrested_s` 比较 |
+| `base_interval` | `"30m"` | 会加载，并出现在 `selftest` 里。当前调度不读它。触发间隔看 `[[breaks]].when` |
 | `debt_cap` | `"5m"` | 债的上限 |
 | `carry_over` | `false` | 债是否跨天结转。`false` 时跨天清零 |
 | `accrue_per_work` | `"1/60"` | 每工作 1 秒累积的债 |
@@ -75,9 +75,8 @@ credit = min(
 
 `trusted_mode` 只改变呈现，不改变记账：
 
-- `false`（默认）：微休息压暗 25%，短休息眨眼后进入暗场，长休息要求离席。
-- `true`：不眨眼、不压暗、不显示覆盖层，只保留 HUD 和账本。想先量一周"自然行为"
-  当基线时用它：没有遮挡就没有干预，休息拿不到证据，看到的只有计数器。
+- `false`（默认）：微休息压暗 25%，短休息和长休息眨眼后进入暗场，长休息要求离席。
+- `true`：不眨眼、不压暗、不显示覆盖层。预告条和休息期间的 HUD 仍在。想先量一周自然行为当基线时用它。没有遮挡时人通常不会离开，休息就拿不到证据，看到的只有计数器。
 
 自适应缩放范围是 `1/2` 到 `1`。它只缩短间隔，不延长。
 
@@ -86,7 +85,7 @@ credit = min(
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `away` | `["idle", "session_locked", "display_off"]` | 启用的离席信号。删除某一项即忽略该信号 |
-| `suppress` | `["fullscreen", "busy_fullscreen", "presentation"]` | 这些状态下不弹提醒，但继续记账 |
+| `suppress` | `["fullscreen", "busy_fullscreen", "presentation"]` | 这些状态下不弹提醒。工作仍记账 |
 | `idle_threshold` | `"15s"` | 判定「人不在」的空闲阈值 |
 | `break_idle_threshold` | `"8s"` | 休息窗口内判定「输入已停」的阈值 |
 | `session_gap` | `"30m"` | 无输入超过该时长视为会话结束 |
@@ -96,7 +95,9 @@ credit = min(
 - 弱证据只还债，不清零「连续未有效休息」。
 - 锁屏和显示器关闭是强证据，可以清零。
 
-`suppress` 不是离席。抑制期间不产出离席证据，也不清债。
+`suppress` 不是离席。抑制期间不弹提醒，已经打开的离席窗口会丢掉，也不清债。
+
+`busy_fullscreen` 可以通过校验，但采集不会写出这个原因。写上它等于这一项永远不会命中。当前会写出的是 `fullscreen`、`presentation`，以及托盘暂停产生的 `user_paused`。`user_paused` 不能写进这个列表，它不是配置项。
 
 ## `[interaction]`
 
@@ -141,6 +142,12 @@ credit = min(
 可以定义一层或多层。省略整个 `[[breaks]]` 时使用内置三层：micro、short、long。
 同一份配置里 `tier` 必须唯一。
 
+自己写了 `[[breaks]]` 之后，表里的数字只在「没写整个数组」时成立。
+手写的一项里，没写的 `when.*` 就是没有这条触发条件，不会继承内置层的条件。
+`duration`、`min_duration`、`min_credit` 会按同名 `tier` 继承内置值。
+`enforce` 缺省是 `none`，`present` 和两个过场缺省是 `none`，`require_away` 缺省是 0，`natural_pause` 缺省是 `false`。
+只写 `tier = "long"` 不会得到内置的长休息。
+
 | 键 | 默认（micro / short / long） | 说明 |
 |---|---|---|
 | `tier` | `micro` | `micro`、`short`、`long` |
@@ -184,6 +191,9 @@ credit = min(
 | `blink` | `"180ms"` | 收拢时长 | 即时 |
 | `max_trough_extension` | `"800ms"` | 主题未就绪时允许的额外等待，也用作看门狗余量 | 即时 |
 
+`transition_in` / `transition_out` 的枚举是 `none`、`iris`、`fade`。
+呈现只把 `none` 当成不过场。`iris` 和 `fade` 走同一条眨眼。没有单独的淡入淡出。
+
 本节其余键自由接受，不产生未知键警告。
 
 ## `[themes]`
@@ -201,7 +211,7 @@ params = { amount = 0.25 }
 | 名称 | 状态 |
 |---|---|
 | `none` | 可用 |
-| `dim` | 可用。不写 `[themes.dim]` 时按层取 0.25 / 0.85 |
+| `dim` | 可用。不写 `[themes.dim]` 时，micro 取 0.25，short / long 取 0.85。写了这段又没给 `amount` 时，各层都按 0.85 |
 | `image` | 未实现 |
 | `starlit` | 保留名。未实现，可被 `present` 引用，但不显示任何页面 |
 | `html`、`video`、`process` | 未实现 |
@@ -233,11 +243,11 @@ params = { amount = 0.25 }
 - 未知枚举值，例如 `tier = "medium"`。
 - `min_duration > duration`。
 - `require_away > duration`。
-- `debt_over > debt_cap`。
 - `tier` 重复。
 - `reasons` 为空或重复。
-- `inputs.away` 包含非强信号。
+- `inputs.away` 包含 `idle`、`session_locked`、`display_off` 以外的名字。`idle` 是弱证据，但允许写在这个列表里。
 - `inputs.suppress` 包含非抑制原因。
 - `present` 引用了未定义且非内置的主题。
 
-未知键是警告，不是错误。`config check --strict` 会把警告升级为退出码 1。
+未知键是警告，不是错误。`debt_over` 大于 `debt_cap` 也是警告：这种条件永远触发不了，配置仍会加载。
+`config check --strict` 会把警告升级为退出码 1。

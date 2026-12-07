@@ -7,7 +7,7 @@
 | 信号 | API | 证据级别 | 用途 | 失效时 |
 |---|---|---|---|---|
 | `session_locked` | `WTSQuerySessionInformation(WTSConnectState)` | 强 | 计划内休息记 `away`；计划外离席；清零连续段 | 视为未锁屏 |
-| `display_off` | `RegisterPowerSettingNotification` + `WM_POWERBROADCAST` | 强 | 同上 | 状态恒为 `on` |
+| `display_off` | `RegisterPowerSettingNotification` + `WM_POWERBROADCAST` | 强 | 同上。`off` 和 `dimmed` 都算，`on` 不算 | 状态恒为 `on` |
 | `idle` | `GetLastInputInfo` | 弱 | 计划内休息记 `idle`；计划外离席只还债 | 返回 0，视为在键鼠前 |
 
 强证据写入 `AwayObserved.strong = true`。弱证据写入 `strong = false`，只还债，不清零 `unrested_s`。
@@ -23,10 +23,11 @@
 
 | 原因 | 来源 | 行为 |
 |---|---|---|
-| `fullscreen` | 前台窗口覆盖整块显示器、不是本程序、且没有标题栏也没最大化 | 不弹提醒，不产出离席证据，继续记账 |
-| `busy_fullscreen` | 同上，按 `SHQueryUserNotificationState` 辅助判断 | 同上 |
-| `presentation` | `QUNS_PRESENTATION_MODE` | 同上 |
-| `user_paused` | 托盘「暂停」 | 同上 |
+| `fullscreen` | 前台窗口盖满它所在的显示器、不是本程序、且没有标题栏、没最大化、也不是桌面或任务栏 | 不弹提醒。已经打开的离席窗口丢掉。工作仍记账 |
+| `presentation` | 上面没判成全屏时，再看 `QUNS_PRESENTATION_MODE` | 同上 |
+| `user_paused` | 托盘「暂停」。不是 `[inputs].suppress` 里的一项 | 同上 |
+
+`busy_fullscreen` 可以写进 `[inputs].suppress`，校验会通过。当前没有任何信号写出这个原因，写上它不会多抑制任何窗口。
 
 抑制不是离席。人在屏幕前看视频，不应被记成走开。
 
@@ -77,7 +78,7 @@
 |---|---|---|
 | 锁屏 / 熄屏 ≥ `self_initiated_min` | 满额 | 是 |
 | 屏幕亮着但 idle ≥ `self_initiated_min` | 半额 | 否 |
-| 计划内休息且 `credited_s ≥ min_credit` | 按公式 | 是 |
+| 计划内休息，`credited_s ≥ min_credit`，且 `away_s ≥ require_away` | 按公式 | 是 |
 | 计划内休息但信用不足 | 按公式 | 否 |
 | 跳过 | 0 | 否 |
 | 零信用完成 | 0 | 否 |
