@@ -4,7 +4,7 @@
 储备怎么涨、怎么落，以 [身体模型](body.md) 为准。
 规则和模块边界冲突时，规则以身体模型为准，文件怎么拆以本文为准。
 
-尚未写进代码。
+`recoup-core`、`recoup-triggers` 和试跑宿主 `recoup-demo` 已按本文落地。窗口壳还没采样，运行 `recoup` 会说明并退出。核对演进用 `cargo run -p recoup-demo`。
 
 ## 前提
 

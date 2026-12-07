@@ -1,0 +1,16 @@
+[package]
+name = "recoup-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "身体模型的临时试跑页。只读展示内部状态，不接窗口壳。"
+
+[[bin]]
+name = "recoup-demo"
+path = "src/main.rs"
+
+[dependencies]
+recoup-core = { path = "../core" }
+recoup-triggers = { path = "../triggers" }
+serde_json.workspace = true
