@@ -215,13 +215,15 @@ fn query_session() -> Option<SessionQuery> {
 }
 
 fn fullscreen() -> bool {
-    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
-    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_PRESENTATION_MODE};
+    use windows::Win32::UI::Shell::{
+        SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+        GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowLongW,
         GetWindowThreadProcessId, IsIconic, IsZoomed, GWL_STYLE, WS_CAPTION,
     };
     unsafe {
@@ -234,11 +236,7 @@ fn fullscreen() -> bool {
         if pid == std::process::id() {
             return false;
         }
-        if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
-            return false;
-        }
-        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-        if style & WS_CAPTION.0 != 0 {
+        if IsIconic(hwnd).as_bool() {
             return false;
         }
         let mut buf = [0u16; 64];
@@ -256,13 +254,22 @@ fn fullscreen() -> bool {
                 return false;
             }
         }
-        if matches!(SHQueryUserNotificationState(), Ok(QUNS_PRESENTATION_MODE)) {
+        if matches!(
+            SHQueryUserNotificationState(),
+            Ok(QUNS_PRESENTATION_MODE) | Ok(QUNS_RUNNING_D3D_FULL_SCREEN)
+        ) {
             return true;
         }
-        let mut wr = RECT::default();
-        if GetWindowRect(hwnd, &mut wr).is_err() {
+        let mut client = RECT::default();
+        if GetClientRect(hwnd, &mut client).is_err() {
             return false;
         }
+        let mut origin = POINT::default();
+        if !ClientToScreen(hwnd, &mut origin).as_bool() {
+            return false;
+        }
+        let width = client.right - client.left;
+        let height = client.bottom - client.top;
         let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -271,10 +278,22 @@ fn fullscreen() -> bool {
         if !GetMonitorInfoW(mon, &mut mi).as_bool() {
             return false;
         }
-        let ww = wr.right - wr.left;
-        let wh = wr.bottom - wr.top;
-        let mw = mi.rcMonitor.right - mi.rcMonitor.left;
-        let mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
-        ww >= mw && wh >= mh && mw > 0 && mh > 0
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        crate::fullscreen::is_fullscreen(
+            crate::fullscreen::Rect {
+                left: origin.x,
+                top: origin.y,
+                right: origin.x + width,
+                bottom: origin.y + height,
+            },
+            crate::fullscreen::Rect {
+                left: mi.rcMonitor.left,
+                top: mi.rcMonitor.top,
+                right: mi.rcMonitor.right,
+                bottom: mi.rcMonitor.bottom,
+            },
+            IsZoomed(hwnd).as_bool(),
+            style & WS_CAPTION.0 != 0,
+        )
     }
 }

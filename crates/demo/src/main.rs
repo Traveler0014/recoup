@@ -1,5 +1,6 @@
 //! 临时试跑页。Windows 上默认读取这台电脑的键鼠、锁屏、亮屏和全屏。
 
+mod fullscreen;
 #[cfg(windows)]
 mod host;
 mod world;
