@@ -853,4 +853,62 @@ mod tests {
         assert_eq!(fold(&world.events, &world.cfg.rates).body.silt, silt - ease);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn posture_switch_while_film_cools_and_standing_keeps_rising() {
+        let dir = std::env::temp_dir().join(format!("recoup-demo-stand-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut world = World::open(&dir, false).unwrap();
+        // 30 分钟先让烧屏开口。再走 201 秒，烧屏还在冷却里，坐坨了刚过线。
+        world.advance(1_800_000);
+        assert!(world.spoken.as_ref().is_some_and(|r| r.id == "film"));
+        world.advance(201_000);
+        assert!(world.spoken.as_ref().is_some_and(|r| r.id == "posture"));
+        assert!(matches!(world.seat, Seat::Sit));
+        world.accept("posture", Choice::Ok);
+        assert!(matches!(world.seat, Seat::Stand));
+        let dipped = fold(&world.events, &world.cfg.rates).body;
+        assert!(dipped.silt > 0);
+        assert!(world.events.iter().any(|ev| matches!(
+            ev.kind,
+            EventKind::Eased {
+                channel: recoup_core::Channel::Silt,
+                ..
+            }
+        )));
+        world.advance(60_000);
+        assert!(matches!(world.seat, Seat::Stand));
+        let later = fold(&world.events, &world.cfg.rates).body.silt;
+        let evolved = recoup_core::evolve(
+            &dipped,
+            &world.bits(),
+            60_000,
+            0,
+            &world.cfg.rates,
+            world.now,
+        );
+        assert!(world.bits().present());
+        assert!(world.bits().active_input);
+        assert_eq!(later, evolved.body.silt);
+        assert!(later > dipped.silt);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_unlock_does_not_log_drink_or_complete() {
+        let dir = std::env::temp_dir().join(format!("recoup-demo-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut world = World::open(&dir, false).unwrap();
+        world.advance(20 * 60_000);
+        let from = world.events.len();
+        world.set_locked(true);
+        world.set_locked(false);
+        assert!(world.events[from..].iter().all(|ev| {
+            !matches!(
+                ev.kind,
+                EventKind::Drank { .. } | EventKind::Voided { .. } | EventKind::Eased { .. }
+            )
+        }));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

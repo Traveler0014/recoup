@@ -104,7 +104,7 @@ function render() {
     const screen = state.screen_known
       ? "亮屏来自显示器电源通知"
       : "亮屏还没收到电源通知，先当作亮着";
-    liveNote.textContent = `正在读这台电脑。空闲 ${idle} 秒。${screen}。锁屏和全屏每秒重读。喝水、倒茶和接受提示仍然可用。`;
+    liveNote.textContent = `正在读这台电脑。空闲 ${idle} 秒。${screen}。锁屏和全屏每秒重读。喝水、倒茶、接受、切换和点完成仍然可用。`;
   } else {
     manual.hidden = false;
     liveNote.hidden = true;
@@ -144,7 +144,9 @@ function render() {
       <div style="margin-top:8px">
         ${state.spoken.id === "water"
           ? '<button data-choice="sip">一口</button><button data-choice="cup">一杯</button><button data-choice="void">倒茶</button>'
-          : '<button data-choice="ok">接受</button>'}
+          : state.spoken.id === "posture"
+            ? '<button data-choice="ok">切换</button>'
+            : '<button data-choice="ok">接受</button>'}
         <button data-complete="1">点完成</button>
         <button data-choice="dismiss">点掉</button>
       </div>`;

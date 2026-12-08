@@ -39,7 +39,7 @@
 代码是运行中行为的事实来源。文档与代码冲突时，以代码为准，并修文档。
 内置默认在 `crates/core/src/config.rs` 的 `Config::builtin`。试跑页不读配置文件。
 
-`explanation/body.md` 和 `explanation/architecture.md` 里写明还没写进代码的条目，不是试跑页的行为。改那些方案时，不要写成代码里已经有。
+`explanation/body.md` 和 `explanation/architecture.md` 里写明还没写进代码的条目，不是试跑页的行为。改那些方案时，不要写成代码里已经有。五个插件、链式遍历、`Ease` 和点完成已经在试跑页里。
 
 修改运行中的行为时，同步检查：
 
@@ -51,5 +51,5 @@
 
 ## 版本
 
-操作指南和参考描述当前 `main` 上能跑的 core、六个只读触发器和试跑页。
-还没写进代码的方案只放在 `explanation/body.md` 与 `explanation/architecture.md`。
+操作指南和参考描述当前 `main` 上能跑的 core、五个插件和试跑页。
+窗口壳、各场景下插件改返回哪一种，以及键路径，还没写进代码。这些只放在 `explanation/body.md` 与 `explanation/architecture.md`。

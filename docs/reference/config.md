@@ -18,7 +18,7 @@
 | `input_window`、`session_gap`、`heartbeat`、`heartbeat_gap`、`water_reset` | 时长 |
 | `film_repair_limit`、`dismiss_window` | 时长 |
 
-上升速率、离开速率、代谢、出汗、冷却和每条是否启用都在 `Config::builtin()` 里，没有对应的 TOML 键。
+上升速率、离开速率、代谢、出汗、冷却、每条是否启用、`posture_ease`、`complete_ease`、`away_complete_ms` 都在 `Config::builtin()` 里，没有对应的 TOML 键。
 
 ## 校验
 
