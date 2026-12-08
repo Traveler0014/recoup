@@ -307,10 +307,12 @@ pub fn refit_pages(old: &[isize], new_hosts: &[isize]) -> (Vec<isize>, Vec<isize
 }
 
 /// 换屏时进出还没完，就停在当前这一帧，不把窗口先放回屏上再加一次剩余偏移。
+/// 已经晚于时长加宽限的，要拆掉，不能当成正常结束留在屏上。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefitMotion {
     Continue { alpha: u8, dy: i32 },
     Finished,
+    Overrun,
 }
 
 pub fn refit_while_entering(
@@ -320,7 +322,10 @@ pub fn refit_while_entering(
     height: i32,
 ) -> RefitMotion {
     let frame = frame(motion, true, elapsed_ms, duration_ms, height);
-    if frame.done || frame.overrun {
+    if frame.overrun {
+        return RefitMotion::Overrun;
+    }
+    if frame.done {
         return RefitMotion::Finished;
     }
     let alpha = match motion {
@@ -328,6 +333,21 @@ pub fn refit_while_entering(
         MotionKind::Slide => 255,
     };
     RefitMotion::Continue { alpha, dy: frame.dy }
+}
+
+/// 进入还没完时，图片先不要露在终点，等当前这一帧摆好再出现。
+pub fn hold_image_until_frame(entering: bool) -> bool {
+    entering
+}
+
+/// 进入收成停留时，页面要吃点击。短句一直穿透。
+pub fn clear_click_through_on_settle(sentence: bool) -> bool {
+    !sentence
+}
+
+/// 只有导航已经成功，换屏才把网页露出来。
+pub fn reveal_on_refit(already_revealed: bool) -> bool {
+    already_revealed
 }
 
 /// 控件完成时用创建回调自己带的父窗口，不用完成序号去取列表。
@@ -528,6 +548,16 @@ mod tests {
             refit_while_entering(MotionKind::Slide, 400, 400, 1000),
             RefitMotion::Finished
         );
+        assert_eq!(
+            refit_while_entering(MotionKind::Fade, 400 + MOTION_LATE_MS + 1, 400, 1000),
+            RefitMotion::Overrun
+        );
+        assert!(hold_image_until_frame(true));
+        assert!(!hold_image_until_frame(false));
+        assert!(clear_click_through_on_settle(false));
+        assert!(!clear_click_through_on_settle(true));
+        assert!(reveal_on_refit(true));
+        assert!(!reveal_on_refit(false));
     }
 
     #[test]

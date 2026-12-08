@@ -646,13 +646,13 @@ unsafe fn open_plan(plan: SurfacePlan, text: &str, exercise: bool) {
             live().phase = Phase::Hold;
         }
         Show::Image { raster, fit } => {
-            place_image(&monitors(), raster, *fit, true);
+            place_image(&monitors(), raster, *fit, ImageSeat::Begin);
         }
         Show::Page { url, fallback } => {
             let mons = monitors();
             match fallback {
                 Fallback::Image { raster, fit } => {
-                    place_image(&mons, raster, *fit, true);
+                    place_image(&mons, raster, *fit, ImageSeat::Begin);
                     let hwnds = host_hwnds(Role::Image);
                     let _ = start_page(&hwnds, url, exercise);
                 }
@@ -860,11 +860,13 @@ fn refit() {
     unsafe {
         match &show {
             Show::Sentence => place_sentence(&mons),
-            Show::Image { raster, fit } => place_image(&mons, raster, *fit, false),
+            Show::Image { raster, fit } => place_image(&mons, raster, *fit, image_seat(phase)),
             Show::Page { url, fallback } => {
                 let _ = url;
                 match fallback {
-                    Fallback::Image { raster, fit } => place_image(&mons, raster, *fit, false),
+                    Fallback::Image { raster, fit } => {
+                        place_image(&mons, raster, *fit, image_seat(phase))
+                    }
                     Fallback::Sentence => {
                         if !ready {
                             place_sentence(&mons);
@@ -888,8 +890,8 @@ fn refit() {
         }
     }
     destroy_detached(old);
-    if phase == Phase::Enter {
-        catch_up_enter();
+    if phase == Phase::Enter && !catch_up_enter() {
+        return;
     }
     {
         let mut state = live();
@@ -927,7 +929,16 @@ fn destroy_detached(old: Vec<Win>) {
     }
 }
 
-fn catch_up_enter() {
+fn image_seat(phase: Phase) -> ImageSeat {
+    if layout::hold_image_until_frame(phase == Phase::Enter) {
+        ImageSeat::HoldBack
+    } else {
+        ImageSeat::Settle
+    }
+}
+
+/// 进入还在走时返回 true。超时拆掉窗口时返回 false，调用方不要再把休息装回去。
+fn catch_up_enter() -> bool {
     let (started, motion, motion_ms, windows) = {
         let state = live();
         (
@@ -948,10 +959,20 @@ fn catch_up_enter() {
         .unwrap_or(0);
     let elapsed = started.elapsed().as_millis() as u32;
     match layout::refit_while_entering(motion, elapsed, motion_ms, height) {
+        layout::RefitMotion::Overrun => {
+            destroy_now();
+            false
+        }
         layout::RefitMotion::Finished => {
-            unsafe { snap_opaque() };
+            unsafe {
+                accept_clicks(&windows);
+                snap_opaque();
+                show_windows();
+            }
             live().phase = Phase::Hold;
             disarm_motion();
+            reveal_if_ready();
+            true
         }
         layout::RefitMotion::Continue { alpha, dy } => {
             let caught = layout::Frame {
@@ -961,20 +982,44 @@ fn catch_up_enter() {
                 overrun: false,
             };
             unsafe {
-                for (hwnd, _, role) in &windows {
-                    if *role == Role::Sentence {
-                        continue;
-                    }
-                    clear_click_through(*hwnd);
-                    set_alpha(*hwnd, alpha);
-                }
+                // 先挪到这一帧，再变成可见，避免先满屏再跳下去。
                 apply_frame(&windows, motion, &caught);
+                if motion == MotionKind::Slide {
+                    for (hwnd, _, role) in &windows {
+                        if *role == Role::Page {
+                            set_alpha(*hwnd, alpha);
+                        }
+                    }
+                }
+                accept_clicks(&windows);
+                show_windows();
             }
             live().phase = Phase::Enter;
             arm_motion();
+            reveal_if_ready();
+            true
         }
     }
-    webview::reveal();
+}
+
+fn reveal_if_ready() {
+    if layout::reveal_on_refit(webview::revealed()) {
+        webview::reveal();
+    }
+}
+
+unsafe fn accept_clicks(windows: &[(isize, Monitor, Role)]) {
+    for (hwnd, _, role) in windows {
+        if layout::clear_click_through_on_settle(*role == Role::Sentence) {
+            clear_click_through(*hwnd);
+        }
+    }
+}
+
+unsafe fn show_windows() {
+    for win in &live().windows {
+        let _ = ShowWindow(HWND(win.hwnd as *mut core::ffi::c_void), SW_SHOW);
+    }
 }
 
 fn show_pages_now() {
@@ -1029,17 +1074,18 @@ unsafe fn place_page_shells(mons: &[Monitor]) {
     }
 }
 
-unsafe fn place_image(mons: &[Monitor], raster: &Raster, fit: Fit, animate: bool) {
+enum ImageSeat {
+    Begin,
+    Settle,
+    HoldBack,
+}
+
+unsafe fn place_image(mons: &[Monitor], raster: &Raster, fit: Fit, seat: ImageSeat) {
     ensure_source(raster);
     let motion = live().motion;
-    let layered = animate && motion == MotionKind::Fade;
+    let fade = motion == MotionKind::Fade;
     for mon in mons {
-        let style = if layered || motion == MotionKind::Fade {
-            image_style(true)
-        } else {
-            image_style(false)
-        };
-        let Some(hwnd) = create_rest_window(mon, style, false) else {
+        let Some(hwnd) = create_rest_window(mon, image_style(fade), false) else {
             continue;
         };
         let result = if fit == Fit::Tile {
@@ -1047,7 +1093,7 @@ unsafe fn place_image(mons: &[Monitor], raster: &Raster, fit: Fit, animate: bool
         } else {
             bake(hwnd, raster, fit)
         };
-        if layered {
+        if fade && !matches!(seat, ImageSeat::Settle) {
             let _ = SetLayeredWindowAttributes(
                 HWND(hwnd as *mut core::ffi::c_void),
                 COLORREF(0),
@@ -1055,7 +1101,9 @@ unsafe fn place_image(mons: &[Monitor], raster: &Raster, fit: Fit, animate: bool
                 LWA_ALPHA,
             );
         }
-        let _ = ShowWindow(HWND(hwnd as *mut core::ffi::c_void), SW_SHOW);
+        if !matches!(seat, ImageSeat::HoldBack) {
+            let _ = ShowWindow(HWND(hwnd as *mut core::ffi::c_void), SW_SHOW);
+        }
         live().windows.push(Win {
             hwnd,
             mon: *mon,
@@ -1063,19 +1111,23 @@ unsafe fn place_image(mons: &[Monitor], raster: &Raster, fit: Fit, animate: bool
             result,
         });
     }
-    if animate {
-        live().phase = Phase::Enter;
-        live().started = Instant::now();
-        if live().motion == MotionKind::Slide {
-            apply_frame_positions();
+    match seat {
+        ImageSeat::Begin => {
+            live().phase = Phase::Enter;
+            live().started = Instant::now();
+            if live().motion == MotionKind::Slide {
+                apply_frame_positions();
+            }
+            arm_motion();
+            if let Some(hwnd) = live().windows.first().map(|win| win.hwnd) {
+                let _ = SetForegroundWindow(HWND(hwnd as *mut core::ffi::c_void));
+            }
         }
-        arm_motion();
-        if let Some(hwnd) = live().windows.first().map(|win| win.hwnd) {
-            let _ = SetForegroundWindow(HWND(hwnd as *mut core::ffi::c_void));
+        ImageSeat::Settle => {
+            live().phase = Phase::Hold;
+            snap_opaque();
         }
-    } else {
-        live().phase = Phase::Hold;
-        snap_opaque();
+        ImageSeat::HoldBack => {}
     }
 }
 
