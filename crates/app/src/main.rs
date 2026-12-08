@@ -1,8 +1,40 @@
-//! 窗口壳还没接上身体模型。
-//! 试跑用 `recoup-demo`。旧的窗口源文件先留在这个目录里，不参与编译。
+//! Windows 壳。旧的过场层源文件还在这个目录里，这条入口不编译它们。
+
+mod bmp;
+mod cue;
+mod fullscreen;
+mod host;
+#[cfg(windows)]
+mod sample;
+#[cfg(windows)]
+mod win;
 
 fn main() {
-    eprintln!("窗口壳还没接上身体模型。");
-    eprintln!("在 Windows 上先运行：cargo run -p recoup-demo");
-    eprintln!("浏览器会打开试跑页。加上 --debug 会把指标变化写入 debug.jsonl。");
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{}", cue::HELP);
+        return;
+    }
+    let args = match cue::parse(&argv) {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("{err}");
+            eprintln!("recoup --help");
+            std::process::exit(2);
+        }
+    };
+    if let Err(err) = run(args) {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(windows)]
+fn run(args: cue::Args) -> Result<(), String> {
+    win::run(args)
+}
+
+#[cfg(not(windows))]
+fn run(_args: cue::Args) -> Result<(), String> {
+    Err("这个程序的窗口在 Windows 上打开。请运行发布的 recoup.exe。".into())
 }

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>休息</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #172028;
+    color: #e7eef4;
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .orb {
+    width: 200px;
+    height: 200px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 38% 36%, #e7f6ef, #3f8f78 62%, #1d3c36 100%);
+    animation: breathe 6s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    0%, 100% { transform: scale(0.84); opacity: 0.72; }
+    50% { transform: scale(1.08); opacity: 1; }
+  }
+  p {
+    position: fixed;
+    left: 12vw;
+    right: 12vw;
+    bottom: 10vh;
+    margin: 0;
+    text-align: center;
+    font-size: 22px;
+    line-height: 1.6;
+  }
+</style>
+</head>
+<body>
+  <div class="orb"></div>
+  <p>{{TEXT}}</p>
+</body>
+</html>

@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/triggers", "crates/demo", "crates/app"]
-# app 仍是以后的窗口壳。默认测试跑机制、触发器和试跑宿主。
-default-members = ["crates/core", "crates/triggers", "crates/demo"]
+# 窗口壳的判定在 Linux 上测。Win32 绘制只在 Windows 目标里编译。
+default-members = ["crates/core", "crates/triggers", "crates/demo", "crates/app"]
 # spike 是一次性工具，不属于产品 workspace
 # （它有独立的 Cargo.toml 与 target，且会污染 workspace 的依赖解析）
 exclude = ["spike/webview-transparent"]

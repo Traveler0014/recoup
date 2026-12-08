@@ -1,10 +1,9 @@
 # 设计说明
 
 欠债账本已经不在默认构建里。
-现在的代码是 `recoup-core`、五个插件（`film`、`cramp`、`posture`、`stuck`、`water`）和试跑页 `recoup-demo`。
-窗口壳还没接线。
+现在的代码是 `recoup-core`、五个插件（`film`、`cramp`、`posture`、`stuck`、`water`）、试跑页 `recoup-demo` 和 Windows 壳 `recoup`。
 
-各场景下改返回哪一种、键路径和窗口壳还没写进代码。见 [身体模型](body.md) 和 [core 与触发器](architecture.md)。
+各场景下改返回哪一种，以及键路径，还没写进代码。见 [身体模型](body.md) 和 [core 与触发器](architecture.md)。
 
 运行中的不变量以代码为准：
 

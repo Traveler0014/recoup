@@ -5,8 +5,9 @@ spike/webview-transparent/target/
 crates/app/gen/
 spike/webview-transparent/gen/
 
-# 试跑页的本地库和 debug 记录
+# 试跑页和窗口壳的本地库
 recoup-demo-data/
+recoup-data/
 
 # 本地开发备忘（交接材料、原始记录）——不入库
 .handoff/
