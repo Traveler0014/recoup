@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::body::Channel;
 use crate::sample::Presence;
 
 /// 可被修复开关控制的通道。坐坨了不在其中。
@@ -20,10 +21,24 @@ pub enum EventKind {
     Heartbeat,
     ProcessStopped,
     ProcessStarted,
-    Drank { micro_ml: i64 },
-    Voided { micro_ml: i64 },
-    RepairSet { channel: RepairChannel, on: bool },
-    Prompted { trigger: String },
+    Drank {
+        micro_ml: i64,
+    },
+    Voided {
+        micro_ml: i64,
+    },
+    RepairSet {
+        channel: RepairChannel,
+        on: bool,
+    },
+    Prompted {
+        trigger: String,
+    },
+    /// 点切换或离席达标后的点完成。点数是这次要减的量，折叠时再减到 0 为止。
+    Eased {
+        channel: Channel,
+        amount: i64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

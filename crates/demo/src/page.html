@@ -137,13 +137,14 @@ function render() {
     ["后台在修", state.repair.stuck],
     ["边缘已够", state.edge_clear],
   ].map(([k, v]) => `<span>${k}：${v ? "是" : "否"}</span>`).join("")
+    + `<span>坐站：${state.seat === "stand" ? "站着" : "坐着"}</span>`
     + `<span>休息表面：${state.surface ? state.surface.join("、") : "关"}</span>`;
   if (state.spoken) {
     promptEl.innerHTML = `<div>${state.spoken.text}</div>
       <div style="margin-top:8px">
-        <button data-choice="ok">接受</button>
-        <button data-choice="dismiss">点掉</button>
-        ${state.spoken.id === "fresh" ? '<button data-choice="sip">一口</button><button data-choice="cup">一杯</button>' : ""}
+        ${state.spoken.id === "water"
+          ? '<button data-choice="sip">一口</button><button data-choice="cup">一杯</button><button data-choice="void">倒茶</button><button data-choice="dismiss">点掉</button>'
+          : '<button data-choice="ok">接受</button><button data-choice="dismiss">点掉</button>'}
       </div>`;
   } else {
     promptEl.textContent = "这一拍没有开口。";

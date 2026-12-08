@@ -119,5 +119,18 @@ fn apply(
             }
         }
         EventKind::Prompted { .. } => {}
+        EventKind::Eased { channel, amount } => {
+            let acted = act(
+                body,
+                Work::Ease {
+                    channel: *channel,
+                    amount: *amount,
+                },
+                rates,
+                ev.at_ms,
+            );
+            *body = acted.body;
+            pulses.extend(acted.pulses);
+        }
     }
 }

@@ -249,3 +249,33 @@ fn fresh_starts_usable() {
     assert!(body.fresh > Config::builtin().lines.fresh_line);
     assert_eq!(body.prepee, 0);
 }
+
+#[test]
+fn ease_subtracts_from_the_folded_value() {
+    let rates = rates();
+    let mut events = vec![Event::new(0, EventKind::Presence(present(true)))];
+    beat(&mut events, 0, 60_000, 1_000);
+    let risen = fold(&events, &rates).body.silt;
+    assert!(risen > 0);
+    events.push(Event::new(60_000, EventKind::Presence(away())));
+    events.push(Event::new(70_000, EventKind::Heartbeat));
+    let after_away = fold(&events, &rates).body.silt;
+    assert!(after_away < risen);
+    let amount = 100;
+    events.push(Event::new(
+        70_000,
+        EventKind::Eased {
+            channel: recoup_core::Channel::Silt,
+            amount,
+        },
+    ));
+    let eased = fold(&events, &rates);
+    assert_eq!(eased.body.silt, after_away.saturating_sub(amount));
+    let pulse = eased
+        .pulses
+        .iter()
+        .find(|p| p.reason == recoup_core::Reason::Ease)
+        .unwrap();
+    assert_eq!(pulse.before, after_away);
+    assert_eq!(pulse.channel, recoup_core::Channel::Silt);
+}

@@ -9,7 +9,8 @@ use recoup_core::{
     Work, MILLI,
 };
 use recoup_triggers::{
-    accept, edge_clear, maintenance, poll, tray, Choice, PromptRecord, Request, Session,
+    accept, edge_clear, maintenance, seat_after, tray, walk, Choice, PromptRecord, Request, Seat,
+    Session,
 };
 
 pub struct World {
@@ -22,6 +23,7 @@ pub struct World {
     pub idle_ms: i64,
     pub events: Vec<Event>,
     pub session: Session,
+    pub seat: Seat,
     pub prompts: Vec<PromptRecord>,
     pub spoken: Option<Request>,
     pub debug: bool,
@@ -117,6 +119,7 @@ impl World {
             idle_ms,
             events,
             session: Session::default(),
+            seat: Seat::Sit,
             prompts: Vec::new(),
             spoken: None,
             debug,
@@ -127,6 +130,7 @@ impl World {
             store,
         };
         world.persist_new(new_from);
+        world.seat = seat_after(&world.events, Seat::Sit);
         world.prompts = prompt_records(&world.events);
         world.settle();
         if debug {
@@ -227,7 +231,14 @@ impl World {
     }
 
     pub fn accept(&mut self, id: &str, choice: Choice) {
-        let got = accept(self.session.clone(), id, choice, self.now, &self.cfg.lines);
+        let got = accept(
+            self.session.clone(),
+            self.seat,
+            id,
+            choice,
+            self.now,
+            &self.cfg.lines,
+        );
         let repair = got
             .works
             .iter()
@@ -238,6 +249,7 @@ impl World {
         }
         self.spoken = None;
         self.session = got.session;
+        self.seat = got.seat;
         self.apply_works(got.works);
         self.settle();
     }
@@ -278,6 +290,10 @@ impl World {
                 s.channels.iter().map(|c| repair_name(*c)).collect::<Vec<_>>()
             }),
             "edge_clear": edge_clear(&self.session, &body, &self.cfg.lines),
+            "seat": match self.seat {
+                Seat::Sit => "sit",
+                Seat::Stand => "stand",
+            },
             "metrics": metric_json(&body, &self.cfg),
             "spoken": self.spoken.as_ref().map(|r| serde_json::json!({
                 "id": r.id,
@@ -357,6 +373,10 @@ impl World {
                     self.events
                         .push(Event::new(self.now, EventKind::RepairSet { channel, on }));
                 }
+                Work::Ease { channel, amount } => {
+                    self.events
+                        .push(Event::new(self.now, EventKind::Eased { channel, amount }));
+                }
             }
         }
         self.persist_new(before);
@@ -384,15 +404,16 @@ impl World {
         }
         self.session = m.session;
         let body = fold(&self.events, &self.cfg.rates).body;
-        if let Some(req) = poll(
+        let out = walk(
             &body,
             &bits,
+            &self.session,
             self.now,
             &self.prompts,
             &self.cfg.rates,
             &self.cfg.lines,
-            self.session.surface.is_some(),
-        ) {
+        );
+        if let Some(req) = out.opening {
             let before = self.events.len();
             self.events.push(Event::new(
                 self.now,
@@ -588,6 +609,7 @@ fn reason_name(reason: Reason) -> &'static str {
         Reason::Drink => "drink",
         Reason::Void => "void",
         Reason::WaterReset => "water_reset",
+        Reason::Ease => "ease",
     }
 }
 

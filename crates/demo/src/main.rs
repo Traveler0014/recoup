@@ -164,7 +164,8 @@ fn choice(raw: &str) -> Choice {
         "dismiss" => Choice::Dismiss,
         "sip" => Choice::Sip,
         "cup" => Choice::Cup,
-        "void" | "ok" => Choice::Ok,
+        "void" => Choice::Void,
+        "ok" => Choice::Ok,
         _ => Choice::Dismiss,
     }
 }

@@ -288,10 +288,21 @@ fn snap_water(body: &mut Body, rates: &Rates, at_ms: i64, pulses: &mut Vec<Pulse
     );
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Work {
-    Drink { micro_ml: i64 },
+    Drink {
+        micro_ml: i64,
+    },
     Void,
-    Repair { channel: RepairChannel, on: bool },
+    Repair {
+        channel: RepairChannel,
+        on: bool,
+    },
+    /// 把一项疲劳立刻降低 `amount` 毫点，到 0 为止。不和上升、离开、修复放进同一段演进。
+    Ease {
+        channel: Channel,
+        amount: i64,
+    },
 }
 
 pub struct Acted {
@@ -335,11 +346,28 @@ pub fn act(body: &Body, work: Work, rates: &Rates, at_ms: i64) -> Acted {
             RepairChannel::Cramp => next.repair_cramp = on,
             RepairChannel::Stuck => next.repair_stuck = on,
         },
+        Work::Ease { channel, amount } => {
+            if let Some(slot) = fatigue_slot(&mut next, channel) {
+                let before = *slot;
+                *slot = before.saturating_sub(amount.max(0)).max(0);
+                push(&mut pulses, at_ms, channel, before, *slot, Reason::Ease);
+            }
+        }
     }
     Acted {
         body: next,
         voided_micro_ml: voided,
         pulses,
+    }
+}
+
+fn fatigue_slot(body: &mut Body, channel: Channel) -> Option<&mut i64> {
+    match channel {
+        Channel::Film => Some(&mut body.film),
+        Channel::Cramp => Some(&mut body.cramp),
+        Channel::Silt => Some(&mut body.silt),
+        Channel::Stuck => Some(&mut body.stuck),
+        Channel::Fresh | Channel::Prepee => None,
     }
 }
 

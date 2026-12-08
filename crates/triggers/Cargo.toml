@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "六个触发器、只放行一句，以及修复开关和休息表面的判定。"
+description = "五个插件的链式遍历、只放行一句，以及修复开关和休息表面的判定。"
 
 [dependencies]
 recoup-core = { path = "../core" }
