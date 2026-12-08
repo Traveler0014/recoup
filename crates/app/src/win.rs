@@ -33,7 +33,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::bmp::Bmp;
 use crate::cue::{
     browser_args, browser_candidates, choice_label, exercise_request, prepare_rest,
-    profile_stop_marker, topmost_lift_order, Args, PreparedRest, RestMode, TopLayer,
+    profile_stop_needles, sweeper_launch_args, sweeper_script, topmost_lift_order, Args,
+    PreparedRest, RestMode, TopLayer,
 };
 use crate::host::Host;
 use crate::sample;
@@ -642,13 +643,23 @@ fn stop_browser(browser: &mut RestBrowser) {
 }
 
 fn stop_private_profile(profile: &PathBuf) {
-    let marker = profile_stop_marker(profile).replace('\'', "''");
-    let script = format!(
-        "Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{marker}') }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
-    );
+    let Some(dir) = profile.parent() else {
+        return;
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let script_path = dir.join(format!("rest-stop-{stamp}.ps1"));
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend(sweeper_script(&profile_stop_needles(profile)).into_bytes());
+    if std::fs::write(&script_path, bytes).is_err() {
+        return;
+    }
     let _ = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .args(sweeper_launch_args(&script_path))
         .output();
+    let _ = std::fs::remove_file(&script_path);
 }
 
 unsafe fn paint_notify(hwnd: HWND) {

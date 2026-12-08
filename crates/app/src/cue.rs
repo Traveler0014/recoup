@@ -202,9 +202,62 @@ pub fn browser_args(url: &str, profile: &Path) -> Vec<String> {
     ]
 }
 
-/// 结束休息时只匹配这条参数。命令行里没有它的进程不动。
+/// 启动时写进浏览器参数的那一条。子进程常改成带引号的形式，结束时两条都认。
 pub fn profile_stop_marker(profile: &Path) -> String {
-    format!("--user-data-dir={}", profile.display())
+    profile_stop_needles(profile)[0].clone()
+}
+
+/// 未加引号，以及 `--user-data-dir="路径"`。路径里的空格会让浏览器加上这层引号。
+pub fn profile_stop_needles(profile: &Path) -> [String; 2] {
+    let path = profile.display().to_string();
+    [
+        format!("--user-data-dir={path}"),
+        format!("--user-data-dir=\"{path}\""),
+    ]
+}
+
+/// 清扫脚本的内容。标记只写在文件里，不写进 powershell 自己的命令行。
+pub fn sweeper_script(needles: &[String]) -> String {
+    let listed = needles
+        .iter()
+        .map(|needle| format!("'{}'", needle.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "$needles = @({listed})\r\n\
+         $ids = New-Object System.Collections.Generic.List[int]\r\n\
+         Get-CimInstance Win32_Process | ForEach-Object {{\r\n\
+           $cmd = $_.CommandLine\r\n\
+           if (-not $cmd) {{ return }}\r\n\
+           if ($_.ProcessId -eq $PID) {{ return }}\r\n\
+           foreach ($needle in $needles) {{\r\n\
+             if ($cmd.Contains($needle)) {{\r\n\
+               $ids.Add([int]$_.ProcessId) | Out-Null\r\n\
+               break\r\n\
+             }}\r\n\
+           }}\r\n\
+         }}\r\n\
+         foreach ($id in $ids) {{\r\n\
+           Stop-Process -Id $id -Force -ErrorAction SilentlyContinue\r\n\
+         }}\r\n"
+    )
+}
+
+/// `-File` 的参数里不能出现配置目录，否则清扫进程会把自己算进去。
+pub fn sweeper_launch_args(script: &Path) -> Vec<String> {
+    vec![
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-File".into(),
+        script.display().to_string(),
+    ]
+}
+
+#[cfg(test)]
+pub fn command_matches_profile(command_line: &str, profile: &Path) -> bool {
+    profile_stop_needles(profile)
+        .iter()
+        .any(|needle| command_line.contains(needle))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,6 +488,30 @@ mod tests {
         assert!(browser_candidates()
             .iter()
             .any(|path| path.ends_with("msedge.exe")));
+    }
+
+    #[test]
+    fn sweeper_spares_itself_and_matches_quoted_paths() {
+        let profile = Path::new(r"C:\Users\A B\recoup-data\rest-profile-9");
+        let quoted = format!("--user-data-dir=\"{}\"", profile.display());
+        assert!(command_matches_profile(&quoted, profile));
+        assert!(command_matches_profile(
+            &profile_stop_marker(profile),
+            profile
+        ));
+        assert!(!command_matches_profile(
+            "msedge.exe --app=https://example.com",
+            profile
+        ));
+        let script = Path::new(r"C:\Users\A B\recoup-data\rest-stop-1.ps1");
+        let launch = sweeper_launch_args(script).join(" ");
+        assert!(!command_matches_profile(&launch, profile));
+        assert!(!launch.contains("rest-profile-9"));
+        assert!(!launch.contains("-Command"));
+        let body = sweeper_script(&profile_stop_needles(profile));
+        assert!(body.contains("$PID"));
+        assert!(command_matches_profile(&body, profile));
+        assert!(body.contains(r#"--user-data-dir="C:\Users\A B\recoup-data\rest-profile-9""#));
     }
 
     #[test]
