@@ -256,9 +256,14 @@ pub fn frame(
 }
 
 pub const END_COMMAND: u32 = 1;
+/// `BN_CLICKED`。焦点进出是 6 和 7，不能当成点击。
+pub const CLICK_NOTIFY: u32 = 0;
 
-/// 弹出按钮的 `HMENU` 不是控件号，点击带来的 id 是 0。结束按钮改认来源窗口。
-pub fn command_from_click(control_id: u32, source: isize, end_button: isize) -> u32 {
+/// 只有点击才结束试看。按钮失焦、被拆掉时的通知不是点击。
+pub fn command_from_click(control_id: u32, notify: u32, source: isize, end_button: isize) -> u32 {
+    if notify != CLICK_NOTIFY {
+        return 0;
+    }
     if end_button != 0 && source == end_button {
         END_COMMAND
     } else {
@@ -299,6 +304,30 @@ pub struct PageReveal {
 /// 先绑新的父窗口，再拆旧的。两边的句柄不能是同一批。
 pub fn refit_pages(old: &[isize], new_hosts: &[isize]) -> (Vec<isize>, Vec<isize>) {
     (new_hosts.to_vec(), old.to_vec())
+}
+
+/// 换屏时进出还没完，就停在当前这一帧，不把窗口先放回屏上再加一次剩余偏移。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefitMotion {
+    Continue { alpha: u8, dy: i32 },
+    Finished,
+}
+
+pub fn refit_while_entering(
+    motion: MotionKind,
+    elapsed_ms: u32,
+    duration_ms: u32,
+    height: i32,
+) -> RefitMotion {
+    let frame = frame(motion, true, elapsed_ms, duration_ms, height);
+    if frame.done || frame.overrun {
+        return RefitMotion::Finished;
+    }
+    let alpha = match motion {
+        MotionKind::Fade => frame.alpha,
+        MotionKind::Slide => 255,
+    };
+    RefitMotion::Continue { alpha, dy: frame.dy }
 }
 
 /// 控件完成时用创建回调自己带的父窗口，不用完成序号去取列表。
@@ -463,9 +492,11 @@ mod tests {
 
     #[test]
     fn a_popup_end_button_is_the_end_command_even_when_its_id_is_zero() {
-        assert_eq!(command_from_click(0, 42, 42), END_COMMAND);
-        assert_eq!(command_from_click(0, 7, 42), 0);
-        assert_eq!(command_from_click(11, 9, 42), 11);
+        assert_eq!(command_from_click(0, CLICK_NOTIFY, 42, 42), END_COMMAND);
+        assert_eq!(command_from_click(0, CLICK_NOTIFY, 7, 42), 0);
+        assert_eq!(command_from_click(11, CLICK_NOTIFY, 9, 42), 11);
+        assert_eq!(command_from_click(END_COMMAND, 7, 42, 42), 0);
+        assert_eq!(command_from_click(END_COMMAND, 6, 0, 0), 0);
         assert!(exercise_escape_uses_hotkey(true));
         assert!(!exercise_escape_uses_hotkey(false));
     }
@@ -485,6 +516,18 @@ mod tests {
         assert!(!page_reveal(MotionKind::Fade).slides);
         assert!(snap_clears_layered(MotionKind::Slide));
         assert!(snap_clears_layered(MotionKind::Fade));
+    }
+
+    #[test]
+    fn a_display_change_keeps_the_current_slide_instead_of_restarting_it() {
+        let mid = refit_while_entering(MotionKind::Slide, 200, 400, 1000);
+        assert_eq!(mid, RefitMotion::Continue { alpha: 255, dy: 500 });
+        let fade = refit_while_entering(MotionKind::Fade, 200, 400, 1000);
+        assert_eq!(fade, RefitMotion::Continue { alpha: 127, dy: 0 });
+        assert_eq!(
+            refit_while_entering(MotionKind::Slide, 400, 400, 1000),
+            RefitMotion::Finished
+        );
     }
 
     #[test]

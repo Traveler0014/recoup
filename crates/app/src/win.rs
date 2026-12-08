@@ -310,6 +310,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_COMMAND && (raw == NOTIFY.load(Ordering::SeqCst) || is_rest_hwnd(raw)) {
         let id = layout::command_from_click(
             (wparam.0 & 0xffff) as u32,
+            ((wparam.0 >> 16) & 0xffff) as u32,
             lparam.0,
             live().end_button,
         );
@@ -880,13 +881,16 @@ fn refit() {
                 if !bind.is_empty() {
                     webview::reparent(&bind);
                 }
-                if ready {
+                if ready && phase != Phase::Enter {
                     show_pages_now();
                 }
             }
         }
     }
     destroy_detached(old);
+    if phase == Phase::Enter {
+        catch_up_enter();
+    }
     {
         let mut state = live();
         state.show = Some(show);
@@ -921,6 +925,56 @@ fn destroy_detached(old: Vec<Win>) {
             drop_gdi(win.result);
         }
     }
+}
+
+fn catch_up_enter() {
+    let (started, motion, motion_ms, windows) = {
+        let state = live();
+        (
+            state.started,
+            state.motion,
+            state.motion_ms,
+            state
+                .windows
+                .iter()
+                .map(|win| (win.hwnd, win.mon, win.role))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let height = windows
+        .iter()
+        .find(|(_, _, role)| *role != Role::Sentence)
+        .map(|(_, mon, _)| mon.h)
+        .unwrap_or(0);
+    let elapsed = started.elapsed().as_millis() as u32;
+    match layout::refit_while_entering(motion, elapsed, motion_ms, height) {
+        layout::RefitMotion::Finished => {
+            unsafe { snap_opaque() };
+            live().phase = Phase::Hold;
+            disarm_motion();
+        }
+        layout::RefitMotion::Continue { alpha, dy } => {
+            let caught = layout::Frame {
+                alpha,
+                dy,
+                done: false,
+                overrun: false,
+            };
+            unsafe {
+                for (hwnd, _, role) in &windows {
+                    if *role == Role::Sentence {
+                        continue;
+                    }
+                    clear_click_through(*hwnd);
+                    set_alpha(*hwnd, alpha);
+                }
+                apply_frame(&windows, motion, &caught);
+            }
+            live().phase = Phase::Enter;
+            arm_motion();
+        }
+    }
+    webview::reveal();
 }
 
 fn show_pages_now() {
