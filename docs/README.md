@@ -36,17 +36,20 @@
 
 ## 事实来源
 
-代码是唯一事实来源。文档与代码冲突时，以代码为准，并修文档。
-数值只在 `crates/core/src/config/schema.rs` 与默认配置里定义一次。文档写语义和默认值，不复制大段实现。
+代码是运行中行为的事实来源。文档与代码冲突时，以代码为准，并修文档。
+内置默认在 `crates/core/src/config.rs` 的 `Config::builtin`。试跑页不读配置文件。
 
-修改行为时，同步检查：
+`explanation/body.md` 和 `explanation/architecture.md` 里写明还没写进代码的条目，不是试跑页的行为。改那些方案时，不要写成代码里已经有。
 
-- `reference/cli.md`：命令与参数
-- `reference/config.md`：配置键与生效方式
-- `reference/events.md`：事件与数据库表
-- `reference/runtime.md`：进程、窗口、文件
-- `explanation/break-lifecycle.md`：状态机
+修改运行中的行为时，同步检查：
+
+- `reference/cli.md`：`recoup` 与 `recoup-demo` 的参数
+- `reference/config.md`：`load_str` 认识的键
+- `reference/events.md`：`events` 表与 `kind.type`
+- `reference/signals.md`：试跑页读到的本机事实
+- `reference/runtime.md`：进程与数据目录
 
 ## 版本
 
-文档描述当前 `main` 分支的行为。M0 之后的计划写在 `explanation/design.md` 的「里程碑」一节，不写进操作指南。
+操作指南和参考描述当前 `main` 上能跑的 core、六个只读触发器和试跑页。
+还没写进代码的方案只放在 `explanation/body.md` 与 `explanation/architecture.md`。
