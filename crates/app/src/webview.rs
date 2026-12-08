@@ -313,18 +313,47 @@ pub fn finish_close(pending: Option<PendingClose>) {
     if pending.wait {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(3) {
-            if exited() {
+            let pumped = pump_once();
+            if exited() && !pumped {
                 break;
             }
-            if !pump_once() && !exited() {
+            if !pumped {
                 std::thread::sleep(Duration::from_millis(15));
             }
         }
     }
+    while pump_once() {}
+    close_arrived();
+    let still_open = open_controllers();
     if let Some(web) = clear() {
-        let _ = std::fs::remove_dir_all(&web.profile);
+        if crate::layout::may_delete_profile(still_open) {
+            let _ = std::fs::remove_dir_all(&web.profile);
+        }
     }
     IN_CLOSE.store(false, Ordering::SeqCst);
+}
+
+fn open_controllers() -> usize {
+    WEB.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|web| web.controllers.len())
+        .unwrap_or(0)
+}
+
+fn close_arrived() {
+    let ctrls: Vec<*mut c_void> = {
+        let mut slot = WEB.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(web) = slot.as_mut() else {
+            return;
+        };
+        web.controllers.drain(..).map(|item| item.0).collect()
+    };
+    unsafe {
+        for ctrl in ctrls {
+            close_one(ctrl);
+        }
+    }
 }
 
 pub fn close_and_wait() {
@@ -523,14 +552,21 @@ unsafe extern "system" fn on_ctrl(this: *mut Handler, hr: i32, ctrl: *mut c_void
     let (url, exercise, hwnd) = {
         let mut slot = WEB.lock().unwrap_or_else(|e| e.into_inner());
         let Some(web) = slot.as_mut() else {
-            com_release(ctrl);
+            let must_close = crate::layout::late_controller_must_close(false, false);
+            drop(slot);
+            if must_close {
+                close_one(ctrl);
+            }
             return 0;
         };
-        let hwnd = crate::layout::parent_for_completion(carried, web.controllers.len(), &web.hwnds);
-        web.controllers.push((ctrl, hwnd));
-        if web.closing {
+        let closing = web.closing;
+        if crate::layout::late_controller_must_close(true, closing) {
+            drop(slot);
+            close_one(ctrl);
             return 0;
         }
+        let hwnd = crate::layout::parent_for_completion(carried, web.controllers.len(), &web.hwnds);
+        web.controllers.push((ctrl, hwnd));
         (web.url.clone(), web.exercise, hwnd)
     };
     if hwnd == 0 {

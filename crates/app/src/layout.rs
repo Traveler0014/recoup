@@ -366,6 +366,16 @@ pub fn overrun_teardown() -> [Teardown; 2] {
     [Teardown::DropTracked, Teardown::Close]
 }
 
+/// 关闭过程中才创建出来的控件要关掉。会话已经没了也一样。
+pub fn late_controller_must_close(session_open: bool, closing: bool) -> bool {
+    !session_open || closing
+}
+
+/// 还有控件没关时，不能删它占着的配置目录。
+pub fn may_delete_profile(unclosed: usize) -> bool {
+    unclosed == 0
+}
+
 /// 进入收成停留时，页面要吃点击。短句一直穿透。
 pub fn clear_click_through_on_settle(sentence: bool) -> bool {
     !sentence
@@ -586,6 +596,11 @@ mod tests {
             overrun_teardown(),
             [Teardown::DropTracked, Teardown::Close]
         );
+        assert!(late_controller_must_close(true, true));
+        assert!(late_controller_must_close(false, false));
+        assert!(!late_controller_must_close(true, false));
+        assert!(!may_delete_profile(1));
+        assert!(may_delete_profile(0));
         assert!(clear_click_through_on_settle(false));
         assert!(!clear_click_through_on_settle(true));
         assert!(reveal_on_refit(true));
