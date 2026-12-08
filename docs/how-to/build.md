@@ -37,4 +37,4 @@ rustup target add x86_64-pc-windows-gnu
 cargo build -p recoup-app --release --target x86_64-pc-windows-gnu
 ```
 
-产物是 `target/x86_64-pc-windows-gnu/release/recoup.exe`。仓库里的 `dist/recoup.exe` 是这份发布二进制。旧的过场层源文件留在 `crates/app`，这条入口不调用它们。
+产物是 `target/x86_64-pc-windows-gnu/release/recoup.exe`。仓库里的 `dist/recoup.exe` 是这份发布二进制。HTML 和线上页需要本机已安装的 WebView2 运行时；加载器打在 exe 里，没有运行时就退回自己画的表面。旧的过场层源文件留在 `crates/app`，这条入口不调用它们。

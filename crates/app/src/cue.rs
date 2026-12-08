@@ -6,28 +6,43 @@ use std::path::{Path, PathBuf};
 use recoup_core::{Body, Config, Presence};
 use recoup_triggers::{walk, Choice, Kind, Request, Session, POSTURE, WATER};
 
-use crate::bmp::{self, Bmp};
+use crate::bmp::{self, Raster};
+use crate::layout::{Fit, MotionKind};
 
 pub const HELP: &str = "\
-recoup [--rest image|html|web] [--file 路径] [--url 网址] [--exercise posture|water|rest] [--dir 目录]
+recoup [--rest image|html|web] [--file 路径] [--url 网址] [--image 图片]
+       [--fit crop|stretch|center|tile] [--motion fade|slide] [--motion-ms 毫秒]
+       [--exercise posture|water|rest] [--dir 目录]
 
 在 Windows 上常驻。采样这台电脑，身体模型照旧折叠。
 姿势、喝水（以及烧屏）的开口弹出通知。对焦环、后台满了的开口自动进入休息。
 
-休息内容三选一，缺省是包内的本地图片，不联网：
-  --rest image          本地图片铺满屏幕。--file 可换一张 24 位 BMP
-  --rest html           本地 HTML。不给 --file 时用包内那页（有呼吸动效）
-  --rest web --url URL  线上网页。地址要以 http:// 或 https:// 开头
+没写休息内容时，每块屏自己画一条短句和屏幕边缘，不遮挡画面，也不把屏幕留黑。
+配了才换下面的内容。铺法和进出放在这条命令上，不进身体模型：
+
+  --rest image --file 图片
+      本进程铺到每块屏。缺省按客户区裁切。--fit 还可以是 stretch、center、tile
+  --rest html [--file 页面]
+      本地 HTML。不给 --file 时用包内那页。休息打开时才创建 WebView2
+  --rest web --url URL
+      线上网页，地址要以 http:// 或 https:// 开头
+  --image 图片
+      网页或 HTML 打不开时改铺这张图。图片模式也可以用它代替 --file
+  --motion fade|slide
+      整窗淡入淡出，或滑入。缺省 fade。短句和边缘没有这段过场
+  --motion-ms 毫秒
+      进出的时长，缺省 400，最长 2000。到点就停；人离开或超时还没停就拆窗口
 
 试看不写日常数据目录，用来马上看见两类操作：
   --exercise posture    弹出姿势那句，按钮是「切换」「点掉」
   --exercise water      弹出喝水那句，按钮是「一口」「一杯」「倒茶」「点掉」
-  --exercise rest       进入休息。图片模式按 Esc 或「结束试看」离开
+  --exercise rest       进入休息。按 Esc 或「结束试看」离开
 日常运行不加 --exercise。坐着累计过线后，壳自己弹出或进入休息。
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RestMode {
+    Sentence,
     Image,
     Html,
     Web,
@@ -45,14 +60,22 @@ pub struct Args {
     pub rest: RestMode,
     pub file: Option<PathBuf>,
     pub url: Option<String>,
+    pub image: Option<PathBuf>,
+    pub fit: crate::layout::Fit,
+    pub motion: crate::layout::MotionKind,
+    pub motion_ms: u32,
     pub exercise: Option<Exercise>,
     pub dir: Option<PathBuf>,
 }
 
 pub fn parse(argv: &[String]) -> Result<Args, String> {
-    let mut rest = RestMode::Image;
+    let mut rest = RestMode::Sentence;
     let mut file = None;
     let mut url = None;
+    let mut image = None;
+    let mut fit = crate::layout::Fit::Crop;
+    let mut motion = crate::layout::MotionKind::Fade;
+    let mut motion_ms = crate::layout::DEFAULT_MOTION_MS;
     let mut exercise = None;
     let mut dir = None;
     let mut it = argv.iter().skip(1);
@@ -60,13 +83,16 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--rest" => {
                 rest = match it.next().map(String::as_str) {
+                    Some("sentence") => RestMode::Sentence,
                     Some("image") => RestMode::Image,
                     Some("html") => RestMode::Html,
                     Some("web") => RestMode::Web,
                     Some(other) => {
-                        return Err(format!("--rest 只能是 image、html 或 web，收到 {other}"))
+                        return Err(format!(
+                            "--rest 只能是 sentence、image、html 或 web，收到 {other}"
+                        ))
                     }
-                    None => return Err("--rest 后面要跟 image、html 或 web".into()),
+                    None => return Err("--rest 后面要跟 sentence、image、html 或 web".into()),
                 };
             }
             "--file" => {
@@ -76,6 +102,48 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             }
             "--url" => {
                 url = Some(it.next().ok_or("--url 后面要跟网址")?.clone());
+            }
+            "--image" => {
+                image = Some(PathBuf::from(
+                    it.next().ok_or("--image 后面要跟图片路径")?.as_str(),
+                ));
+            }
+            "--fit" => {
+                fit = match it.next().map(String::as_str) {
+                    Some("crop") => crate::layout::Fit::Crop,
+                    Some("stretch") => crate::layout::Fit::Stretch,
+                    Some("center") => crate::layout::Fit::Center,
+                    Some("tile") => crate::layout::Fit::Tile,
+                    Some(other) => {
+                        return Err(format!(
+                            "--fit 只能是 crop、stretch、center 或 tile，收到 {other}"
+                        ))
+                    }
+                    None => return Err("--fit 后面要跟 crop、stretch、center 或 tile".into()),
+                };
+            }
+            "--motion" => {
+                motion = match it.next().map(String::as_str) {
+                    Some("fade") => crate::layout::MotionKind::Fade,
+                    Some("slide") => crate::layout::MotionKind::Slide,
+                    Some(other) => {
+                        return Err(format!("--motion 只能是 fade 或 slide，收到 {other}"))
+                    }
+                    None => return Err("--motion 后面要跟 fade 或 slide".into()),
+                };
+            }
+            "--motion-ms" => {
+                let raw = it.next().ok_or("--motion-ms 后面要跟毫秒")?;
+                let ms: u32 = raw
+                    .parse()
+                    .map_err(|_| format!("--motion-ms 要是整数毫秒，收到 {raw}"))?;
+                if ms > crate::layout::MAX_MOTION_MS {
+                    return Err(format!(
+                        "--motion-ms 最长 {} 毫秒，收到 {ms}",
+                        crate::layout::MAX_MOTION_MS
+                    ));
+                }
+                motion_ms = ms;
             }
             "--exercise" => {
                 exercise = Some(match it.next().map(String::as_str) {
@@ -107,10 +175,17 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             return Err("线上网页的地址要以 http:// 或 https:// 开头".into());
         }
     }
+    if rest == RestMode::Image && file.is_none() && image.is_none() {
+        return Err("本地图片要带 --file 或 --image".into());
+    }
     Ok(Args {
         rest,
         file,
         url,
+        image,
+        fit,
+        motion,
+        motion_ms,
         exercise,
         dir,
     })
@@ -179,90 +254,6 @@ pub fn opening_of(body: Body) -> Request {
     .expect("这一拍应有开口")
 }
 
-pub fn browser_candidates() -> &'static [&'static str] {
-    &[
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ]
-}
-
-/// 独立配置目录，避免接到用户已经开着的 Edge / Chrome 上。
-pub fn browser_args(url: &str, profile: &Path) -> Vec<String> {
-    vec![
-        profile_stop_marker(profile),
-        format!("--app={url}"),
-        "--start-fullscreen".into(),
-        "--new-window".into(),
-        "--no-first-run".into(),
-        "--disable-sync".into(),
-        "--disable-extensions".into(),
-        "--no-default-browser-check".into(),
-    ]
-}
-
-/// 启动时写进浏览器参数的那一条。子进程常改成带引号的形式，结束时两条都认。
-pub fn profile_stop_marker(profile: &Path) -> String {
-    profile_stop_needles(profile)[0].clone()
-}
-
-/// 未加引号，以及 `--user-data-dir="路径"`。路径里的空格会让浏览器加上这层引号。
-pub fn profile_stop_needles(profile: &Path) -> [String; 2] {
-    let path = profile.display().to_string();
-    [
-        format!("--user-data-dir={path}"),
-        format!("--user-data-dir=\"{path}\""),
-    ]
-}
-
-/// 清扫脚本的内容。标记只写在文件里，不写进 powershell 自己的命令行。
-pub fn sweeper_script(needles: &[String]) -> String {
-    let listed = needles
-        .iter()
-        .map(|needle| format!("'{}'", needle.replace('\'', "''")))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "$needles = @({listed})\r\n\
-         $ids = New-Object System.Collections.Generic.List[int]\r\n\
-         Get-CimInstance Win32_Process | ForEach-Object {{\r\n\
-           $cmd = $_.CommandLine\r\n\
-           if (-not $cmd) {{ return }}\r\n\
-           if ($_.ProcessId -eq $PID) {{ return }}\r\n\
-           foreach ($needle in $needles) {{\r\n\
-             if ($cmd.Contains($needle)) {{\r\n\
-               $ids.Add([int]$_.ProcessId) | Out-Null\r\n\
-               break\r\n\
-             }}\r\n\
-           }}\r\n\
-         }}\r\n\
-         foreach ($id in $ids) {{\r\n\
-           Stop-Process -Id $id -Force -ErrorAction SilentlyContinue\r\n\
-         }}\r\n"
-    )
-}
-
-/// `-File` 的参数里不能出现配置目录，否则清扫进程会把自己算进去。
-/// `Bypass` 只作用于这一次进程。客户端默认 Restricted，会拒绝 `.ps1`。
-pub fn sweeper_launch_args(script: &Path) -> Vec<String> {
-    vec![
-        "-NoProfile".into(),
-        "-NonInteractive".into(),
-        "-ExecutionPolicy".into(),
-        "Bypass".into(),
-        "-File".into(),
-        script.display().to_string(),
-    ]
-}
-
-#[cfg(test)]
-pub fn command_matches_profile(command_line: &str, profile: &Path) -> bool {
-    profile_stop_needles(profile)
-        .iter()
-        .any(|needle| command_line.contains(needle))
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopLayer {
     Rest,
@@ -297,47 +288,120 @@ pub fn escape_html(text: &str) -> String {
 const REST_HTML: &str = include_str!("../assets/rest.html");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PreparedRest {
-    Image { bmp: Bmp },
-    Page { url: String },
+pub enum Fallback {
+    Sentence,
+    Image { raster: Raster, fit: Fit },
 }
 
-pub fn prepare_rest(args: &Args, text: &str, dir: &Path) -> Result<PreparedRest, String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Show {
+    Sentence,
+    Image { raster: Raster, fit: Fit },
+    Page { url: String, fallback: Fallback },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurfacePlan {
+    pub show: Show,
+    pub motion: MotionKind,
+    pub motion_ms: u32,
+    pub note: Option<String>,
+}
+
+/// 解码失败或页面文件不在时，表面仍然打开，退回短句和边缘；有图则用图。
+pub fn prepare_rest(args: &Args, text: &str, dir: &Path) -> SurfacePlan {
+    let (fallback, fallback_note) = fallback_of(args);
+    let finish = |show, note: Option<String>| SurfacePlan {
+        show,
+        motion: args.motion,
+        motion_ms: args.motion_ms,
+        note: match (note, fallback_note.clone()) {
+            (Some(a), Some(b)) => Some(format!("{a}；{b}")),
+            (Some(a), None) => Some(a),
+            (None, other) => other,
+        },
+    };
     match args.rest {
+        RestMode::Sentence => finish(Show::Sentence, None),
         RestMode::Image => {
-            let bmp = if let Some(path) = &args.file {
-                let bytes = std::fs::read(path).map_err(|e| format!("打不开图片：{e}"))?;
-                bmp::decode_bmp(&bytes)?
-            } else {
-                bmp::bundled()
+            let Some(path) = args.file.as_ref().or(args.image.as_ref()) else {
+                return finish(
+                    Show::Sentence,
+                    Some("本地图片要带 --file 或 --image".into()),
+                );
             };
-            Ok(PreparedRest::Image { bmp })
-        }
-        RestMode::Html => {
-            let path = if let Some(path) = &args.file {
-                if !path.is_file() {
-                    return Err(format!("找不到本地 HTML：{}", path.display()));
-                }
-                path.clone()
-            } else {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                let path = dir.join("rest.html");
-                let page = REST_HTML.replace("{{TEXT}}", &escape_html(text));
-                std::fs::write(&path, page).map_err(|e| e.to_string())?;
-                path
-            };
-            Ok(PreparedRest::Page {
-                url: file_url(&path),
-            })
-        }
-        RestMode::Web => {
-            let url = args.url.clone().ok_or("线上网页要带 --url")?;
-            if !is_web_url(&url) {
-                return Err("线上网页的地址要以 http:// 或 https:// 开头".into());
+            match read_raster(path) {
+                Ok(raster) => finish(
+                    Show::Image {
+                        raster,
+                        fit: args.fit,
+                    },
+                    None,
+                ),
+                Err(note) => finish(Show::Sentence, Some(note)),
             }
-            Ok(PreparedRest::Page { url })
+        }
+        RestMode::Html => match html_url(args, text, dir) {
+            Ok(url) => finish(Show::Page { url, fallback }, None),
+            Err(note) => match fallback {
+                Fallback::Image { raster, fit } => {
+                    finish(Show::Image { raster, fit }, Some(note))
+                }
+                Fallback::Sentence => finish(Show::Sentence, Some(note)),
+            },
+        },
+        RestMode::Web => {
+            let url = args.url.clone().unwrap_or_default();
+            if is_web_url(&url) {
+                finish(Show::Page { url, fallback }, None)
+            } else {
+                finish(
+                    Show::Sentence,
+                    Some("线上网页的地址要以 http:// 或 https:// 开头".into()),
+                )
+            }
         }
     }
+}
+
+fn read_raster(path: &Path) -> Result<Raster, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("打不开图片：{e}"))?;
+    bmp::decode_raster(&bytes).map_err(|e| format!("{}：{e}", path.display()))
+}
+
+fn fallback_of(args: &Args) -> (Fallback, Option<String>) {
+    let Some(path) = args.image.as_ref() else {
+        return (Fallback::Sentence, None);
+    };
+    if args.rest == RestMode::Image {
+        return (Fallback::Sentence, None);
+    }
+    match read_raster(path) {
+        Ok(raster) => (
+            Fallback::Image {
+                raster,
+                fit: args.fit,
+            },
+            None,
+        ),
+        Err(note) => (Fallback::Sentence, Some(note)),
+    }
+}
+
+fn html_url(args: &Args, text: &str, dir: &Path) -> Result<String, String> {
+    let path = if let Some(path) = &args.file {
+        if !path.is_file() {
+            return Err(format!("找不到本地 HTML：{}", path.display()));
+        }
+        path.clone()
+    } else {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let path = dir.join("rest.html");
+        let page = REST_HTML.replace("{{TEXT}}", &escape_html(text));
+        std::fs::write(&path, page).map_err(|e| e.to_string())?;
+        path
+    };
+    Ok(file_url(&path))
 }
 
 #[cfg(test)]
@@ -352,25 +416,58 @@ mod tests {
     }
 
     #[test]
-    fn default_rest_is_the_offline_image() {
+    fn default_rest_is_the_sentence_and_the_edge() {
         let args = parse(&argv(&[])).unwrap();
-        assert_eq!(args.rest, RestMode::Image);
+        assert_eq!(args.rest, RestMode::Sentence);
         assert!(args.file.is_none());
         assert!(args.url.is_none());
+        assert!(args.image.is_none());
+        assert_eq!(args.fit, Fit::Crop);
+        assert_eq!(args.motion, MotionKind::Fade);
+        assert_eq!(args.motion_ms, 400);
         assert!(args.exercise.is_none());
+        let plan = prepare_rest(&args, "一句", Path::new("."));
+        assert!(matches!(plan.show, Show::Sentence));
+        assert!(plan.note.is_none());
     }
 
     #[test]
-    fn three_rest_modes_parse() {
+    fn image_html_and_web_parse_with_fit_and_motion() {
         assert_eq!(
             parse(&argv(&["--rest", "html"])).unwrap().rest,
             RestMode::Html
         );
-        let web = parse(&argv(&["--rest", "web", "--url", "https://example.com/a"])).unwrap();
+        let web = parse(&argv(&[
+            "--rest",
+            "web",
+            "--url",
+            "https://example.com/a",
+            "--image",
+            "C:\\photo.png",
+            "--motion",
+            "slide",
+            "--motion-ms",
+            "240",
+        ]))
+        .unwrap();
         assert_eq!(web.rest, RestMode::Web);
         assert_eq!(web.url.as_deref(), Some("https://example.com/a"));
-        let image = parse(&argv(&["--rest", "image", "--file", "C:\\a.bmp"])).unwrap();
+        assert_eq!(web.image.unwrap(), PathBuf::from("C:\\photo.png"));
+        assert_eq!(web.motion, MotionKind::Slide);
+        assert_eq!(web.motion_ms, 240);
+        let image = parse(&argv(&[
+            "--rest",
+            "image",
+            "--file",
+            "C:\\a.bmp",
+            "--fit",
+            "center",
+        ]))
+        .unwrap();
         assert_eq!(image.file.unwrap(), PathBuf::from("C:\\a.bmp"));
+        assert_eq!(image.fit, Fit::Center);
+        assert!(parse(&argv(&["--rest", "image"])).is_err());
+        assert!(parse(&argv(&["--motion-ms", "9000"])).is_err());
     }
 
     #[test]
@@ -454,17 +551,12 @@ mod tests {
     fn bundled_html_keeps_the_motion_and_escapes_the_sentence() {
         let dir = std::env::temp_dir().join(format!("recoup-html-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let args = Args {
-            rest: RestMode::Html,
-            file: None,
-            url: None,
-            exercise: None,
-            dir: None,
-        };
-        let prepared = prepare_rest(&args, "a<b>&c", &dir).unwrap();
-        let PreparedRest::Page { url } = prepared else {
+        let args = parse(&argv(&["--rest", "html"])).unwrap();
+        let prepared = prepare_rest(&args, "a<b>&c", &dir);
+        let Show::Page { url, fallback } = prepared.show else {
             panic!("html");
         };
+        assert!(matches!(fallback, Fallback::Sentence));
         assert!(url.starts_with("file:///"));
         let page = std::fs::read_to_string(dir.join("rest.html")).unwrap();
         assert!(page.contains("@keyframes breathe"));
@@ -475,51 +567,22 @@ mod tests {
     }
 
     #[test]
-    fn browser_uses_a_private_profile() {
-        let profile = Path::new(r"C:\Temp\recoup-rest-profile-1");
-        let args = browser_args("https://example.com/rest", profile);
-        assert_eq!(args[0], r"--user-data-dir=C:\Temp\recoup-rest-profile-1");
-        assert!(args
-            .iter()
-            .any(|arg| arg == "--app=https://example.com/rest"));
-        assert!(args.iter().any(|arg| arg == "--start-fullscreen"));
-        assert!(!args.iter().any(|arg| arg.contains("taskkill")));
-        assert_eq!(
-            profile_stop_marker(profile),
-            r"--user-data-dir=C:\Temp\recoup-rest-profile-1"
-        );
-        assert!(browser_candidates()
-            .iter()
-            .any(|path| path.ends_with("msedge.exe")));
-    }
+    fn a_bad_image_falls_back_to_the_sentence_and_a_page_keeps_its_url() {
+        let missing = parse(&argv(&["--rest", "image", "--file", "C:\\no-such.bmp"])).unwrap();
+        let plan = prepare_rest(&missing, "一句", Path::new("."));
+        assert!(matches!(plan.show, Show::Sentence));
+        assert!(plan.note.unwrap().contains("打不开图片"));
 
-    #[test]
-    fn sweeper_spares_itself_and_matches_quoted_paths() {
-        let profile = Path::new(r"C:\Users\A B\recoup-data\rest-profile-9");
-        let quoted = format!("--user-data-dir=\"{}\"", profile.display());
-        assert!(command_matches_profile(&quoted, profile));
-        assert!(command_matches_profile(
-            &profile_stop_marker(profile),
-            profile
-        ));
-        assert!(!command_matches_profile(
-            "msedge.exe --app=https://example.com",
-            profile
-        ));
-        let script = Path::new(r"C:\Users\A B\recoup-data\rest-stop-1.ps1");
-        let args = sweeper_launch_args(script);
-        let launch = args.join(" ");
-        assert!(args
-            .windows(2)
-            .any(|pair| { pair[0] == "-ExecutionPolicy" && pair[1] == "Bypass" }));
-        assert!(args.iter().any(|arg| arg == "-File"));
-        assert!(!args.iter().any(|arg| arg == "-Command"));
-        assert!(!command_matches_profile(&launch, profile));
-        assert!(!launch.contains("rest-profile-9"));
-        let body = sweeper_script(&profile_stop_needles(profile));
-        assert!(body.contains("$PID"));
-        assert!(command_matches_profile(&body, profile));
-        assert!(body.contains(r#"--user-data-dir="C:\Users\A B\recoup-data\rest-profile-9""#));
+        let web = parse(&argv(&["--rest", "web", "--url", "https://example.com/a"])).unwrap();
+        let plan = prepare_rest(&web, "一句", Path::new("."));
+        match plan.show {
+            Show::Page { url, fallback } => {
+                assert_eq!(url, "https://example.com/a");
+                assert!(matches!(fallback, Fallback::Sentence));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(plan.note.is_none());
     }
 
     #[test]
@@ -533,6 +596,9 @@ mod tests {
         assert!(HELP.contains("--rest image"));
         assert!(HELP.contains("--rest html"));
         assert!(HELP.contains("--rest web"));
+        assert!(HELP.contains("--fit"));
+        assert!(HELP.contains("--motion"));
+        assert!(!HELP.contains("--app="));
         assert!(HELP.contains("--exercise posture"));
         assert!(HELP.contains("--exercise water"));
         assert!(HELP.contains("--exercise rest"));
