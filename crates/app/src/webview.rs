@@ -55,7 +55,7 @@ struct VtblPtr {
     invoke: unsafe extern "system" fn(*mut Handler, *mut c_void, *mut c_void) -> i32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Env,
     Ctrl,
@@ -70,6 +70,7 @@ struct Handler {
     refs: AtomicU32,
     iid: GUID,
     kind: Kind,
+    hwnd: isize,
 }
 
 struct Web {
@@ -166,7 +167,7 @@ pub fn start(profile: &Path, hwnds: &[isize], url: &str, exercise: bool) -> Resu
             reported: false,
         });
     }
-    let handler = leak(Kind::Env, IID_ENV_DONE, &ENV_VTBL as *const VtblHr as *const c_void);
+    let handler = leak(Kind::Env, IID_ENV_DONE, &ENV_VTBL as *const VtblHr as *const c_void, 0);
     let hr = unsafe {
         create(
             std::ptr::null(),
@@ -218,6 +219,13 @@ pub fn reveal() {
     }
 }
 
+pub fn revealed() -> bool {
+    WEB.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|web| web.reported && web.failed.is_none() && !web.closing)
+}
+
 pub fn reparent(hwnds: &[isize]) {
     let (env, existing) = {
         let mut slot = WEB.lock().unwrap_or_else(|e| e.into_inner());
@@ -226,6 +234,17 @@ pub fn reparent(hwnds: &[isize]) {
         };
         if web.closing {
             return;
+        }
+        let old = web.hwnds.clone();
+        for handler in &web.handlers {
+            let handler = unsafe { &mut **handler };
+            if handler.kind == Kind::Ctrl {
+                if let Some(index) = old.iter().position(|hwnd| *hwnd == handler.hwnd) {
+                    if let Some(parent) = hwnds.get(index) {
+                        handler.hwnd = *parent;
+                    }
+                }
+            }
         }
         web.hwnds = hwnds.to_vec();
         (web.env, web.controllers.clone())
@@ -376,12 +395,13 @@ fn load_wide(path: &Path) -> Option<windows::Win32::Foundation::HMODULE> {
     unsafe { LoadLibraryW(windows::core::PCWSTR(wide.as_ptr())).ok() }
 }
 
-fn leak(kind: Kind, iid: GUID, vtbl: *const c_void) -> *mut Handler {
+fn leak(kind: Kind, iid: GUID, vtbl: *const c_void, hwnd: isize) -> *mut Handler {
     let ptr = Box::into_raw(Box::new(Handler {
         vtbl,
         refs: AtomicU32::new(1),
         iid,
         kind,
+        hwnd,
     }));
     if let Some(web) = WEB.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         web.handlers.push(ptr);
@@ -445,7 +465,7 @@ unsafe extern "system" fn on_env(this: *mut Handler, hr: i32, env: *mut c_void) 
         web.hwnds.clone()
     };
     if !env5.is_null() {
-        let handler = leak(Kind::Exit, IID_EXIT, &EXIT_VTBL as *const VtblPtr as *const c_void);
+        let handler = leak(Kind::Exit, IID_EXIT, &EXIT_VTBL as *const VtblPtr as *const c_void, 0);
         let mut token = 0i64;
         let _ = com_call2(env5, ADD_BROWSER_EXIT, handler as *mut c_void, &mut token);
         com_release(env5);
@@ -461,7 +481,7 @@ unsafe fn create_controller(env: *mut c_void, hwnd: isize) {
         fail("WebView2 没有父窗口".into());
         return;
     }
-    let handler = leak(Kind::Ctrl, IID_CTRL_DONE, &CTRL_VTBL as *const VtblHr as *const c_void);
+    let handler = leak(Kind::Ctrl, IID_CTRL_DONE, &CTRL_VTBL as *const VtblHr as *const c_void, hwnd);
     let vt = *(env as *const *const usize);
     let f: unsafe extern "system" fn(*mut c_void, HWND, *mut c_void) -> i32 =
         std::mem::transmute(*vt.add(CREATE_CONTROLLER));
@@ -482,27 +502,28 @@ unsafe extern "system" fn on_ctrl(this: *mut Handler, hr: i32, ctrl: *mut c_void
         return 0;
     }
     com_add(ctrl);
+    let carried = unsafe { (*this).hwnd };
     let (url, exercise, hwnd) = {
         let mut slot = WEB.lock().unwrap_or_else(|e| e.into_inner());
         let Some(web) = slot.as_mut() else {
             com_release(ctrl);
             return 0;
         };
-        let hwnd = web
-            .hwnds
-            .get(web.controllers.len())
-            .copied()
-            .unwrap_or(0);
+        let hwnd = crate::layout::parent_for_completion(carried, web.controllers.len(), &web.hwnds);
         web.controllers.push((ctrl, hwnd));
         if web.closing {
             return 0;
         }
         (web.url.clone(), web.exercise, hwnd)
     };
+    if hwnd == 0 {
+        fail("WebView2 控件没有父窗口".into());
+        return 0;
+    }
     put_bounds(ctrl, hwnd);
     put_visible(ctrl, false);
     if exercise {
-        let handler = leak(Kind::Key, IID_KEY, &KEY_VTBL as *const VtblPtr as *const c_void);
+        let handler = leak(Kind::Key, IID_KEY, &KEY_VTBL as *const VtblPtr as *const c_void, 0);
         let mut token = 0i64;
         let _ = com_call2(ctrl, ADD_KEY, handler as *mut c_void, &mut token);
     }
@@ -511,7 +532,7 @@ unsafe extern "system" fn on_ctrl(this: *mut Handler, hr: i32, ctrl: *mut c_void
         fail("WebView2 没有页面对象".into());
         return 0;
     }
-    let handler = leak(Kind::Nav, IID_NAV, &NAV_VTBL as *const VtblPtr as *const c_void);
+    let handler = leak(Kind::Nav, IID_NAV, &NAV_VTBL as *const VtblPtr as *const c_void, 0);
     let mut token = 0i64;
     let _ = com_call2(view, ADD_NAV, handler as *mut c_void, &mut token);
     let vt = *(view as *const *const usize);

@@ -22,16 +22,19 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, VK_ESCAPE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
     GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW,
     PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
     SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, BS_PUSHBUTTON,
-    CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HMENU, HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
+    CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, GWLP_ID, HMENU, HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW,
+    LWA_ALPHA,
     LWA_COLORKEY, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SW_SHOW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DISPLAYCHANGE, WM_KEYDOWN, WM_PAINT, WM_SETFONT,
+    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_PAINT, WM_SETFONT,
     WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
@@ -46,7 +49,8 @@ use crate::layout::{self, Fit, Frame, Monitor, MotionKind, Rect as Px};
 use crate::sample;
 use crate::webview;
 
-const ID_END: u32 = 1;
+const ID_END: u32 = layout::END_COMMAND;
+const HOTKEY_ESC: i32 = 1;
 const ID_CHOICE: u32 = 10;
 const TIMER_TICK: usize = 1;
 const TIMER_MOTION: usize = 2;
@@ -295,8 +299,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_DISPLAYCHANGE {
         REFIT.store(true, Ordering::SeqCst);
     }
+    if msg == WM_HOTKEY
+        && raw == ROOT.load(Ordering::SeqCst)
+        && wparam.0 == HOTKEY_ESC as usize
+        && EXERCISE.load(Ordering::SeqCst)
+    {
+        PostQuitMessage(0);
+        return LRESULT(0);
+    }
     if msg == WM_COMMAND && (raw == NOTIFY.load(Ordering::SeqCst) || is_rest_hwnd(raw)) {
-        CMD.store((wparam.0 & 0xffff) as u32, Ordering::SeqCst);
+        let id = layout::command_from_click(
+            (wparam.0 & 0xffff) as u32,
+            lparam.0,
+            live().end_button,
+        );
+        if id != 0 {
+            CMD.store(id, Ordering::SeqCst);
+        }
         return LRESULT(0);
     }
     if msg == WM_KEYDOWN
@@ -648,6 +667,7 @@ unsafe fn open_plan(plan: SurfacePlan, text: &str, exercise: bool) {
         }
     }
     ensure_end_button();
+    listen_for_escape();
     BUSY.store(false, Ordering::SeqCst);
 }
 
@@ -674,6 +694,7 @@ fn host_hwnds(role: Role) -> Vec<isize> {
 
 fn on_page_ready() {
     webview::reveal();
+    let reveal = layout::page_reveal(live().motion);
     let sentence: Vec<isize> = live()
         .windows
         .iter()
@@ -694,14 +715,14 @@ fn on_page_ready() {
             drop_hwnd(hwnd);
         }
         live().windows.retain(|win| win.role != Role::Sentence);
+    }
+    if reveal.slides {
+        unsafe { apply_frame_positions() };
+    }
+    unsafe {
         for hwnd in pages {
             clear_click_through(hwnd);
-            let _ = SetLayeredWindowAttributes(
-                HWND(hwnd as *mut core::ffi::c_void),
-                COLORREF(0),
-                0,
-                LWA_ALPHA,
-            );
+            set_alpha(hwnd, reveal.alpha);
         }
     }
     let mut state = live();
@@ -732,28 +753,27 @@ fn on_page_failed(msg: String) {
 }
 
 fn hide_rest(immediate: bool) {
-    if !rest_up() && live().show.is_none() {
+    let (idle, leaving, can_exit) = {
+        let state = live();
+        (
+            state.windows.is_empty() && state.show.is_none(),
+            layout::still_exiting(state.phase == Phase::Exit, !state.windows.is_empty()),
+            state.motion_ms > 0
+                && state.windows.iter().any(|win| win.role != Role::Sentence)
+                && matches!(state.phase, Phase::Enter | Phase::Hold),
+        )
+    };
+    if idle {
         return;
     }
-    if !immediate && exiting() {
+    if !immediate && leaving {
         return;
     }
-    if !immediate && can_animate_out() {
+    if !immediate && can_exit {
         begin_exit();
         return;
     }
     destroy_now();
-}
-
-fn exiting() -> bool {
-    live().phase == Phase::Exit && !live().windows.is_empty()
-}
-
-fn can_animate_out() -> bool {
-    let state = live();
-    state.motion_ms > 0
-        && state.windows.iter().any(|win| win.role != Role::Sentence)
-        && matches!(state.phase, Phase::Enter | Phase::Hold)
 }
 
 fn begin_exit() {
@@ -797,6 +817,7 @@ fn destroy_now() {
         state.phase = Phase::Hold;
         (hwnds, source, brush, end_button, results)
     };
+    silence_escape();
     webview::close_and_wait();
     unsafe {
         for hwnd in hwnds {
@@ -833,27 +854,39 @@ fn refit() {
     let text = live().text.clone();
     let motion = live().motion;
     let motion_ms = live().motion_ms;
-    destroy_windows_keep_plan();
+    let ready = webview::revealed();
+    let old = detach_windows();
     unsafe {
         match &show {
             Show::Sentence => place_sentence(&mons),
             Show::Image { raster, fit } => place_image(&mons, raster, *fit, false),
-            Show::Page { url, fallback } => match fallback {
-                Fallback::Image { raster, fit } => {
-                    place_image(&mons, raster, *fit, false);
-                    let hwnds = host_hwnds(Role::Image);
-                    webview::reparent(&hwnds);
-                    let _ = url;
+            Show::Page { url, fallback } => {
+                let _ = url;
+                match fallback {
+                    Fallback::Image { raster, fit } => place_image(&mons, raster, *fit, false),
+                    Fallback::Sentence => {
+                        if !ready {
+                            place_sentence(&mons);
+                        }
+                        place_page_shells(&mons);
+                    }
                 }
-                Fallback::Sentence => {
-                    place_sentence(&mons);
-                    place_page_shells(&mons);
-                    let hwnds = host_hwnds(Role::Page);
-                    webview::reparent(&hwnds);
+                let hosts = match fallback {
+                    Fallback::Image { .. } => host_hwnds(Role::Image),
+                    Fallback::Sentence => host_hwnds(Role::Page),
+                };
+                let old_hwnds: Vec<isize> = old.iter().map(|win| win.hwnd).collect();
+                let (bind, _) = layout::refit_pages(&old_hwnds, &hosts);
+                if !bind.is_empty() {
+                    webview::reparent(&bind);
                 }
-            },
+                if ready {
+                    show_pages_now();
+                }
+            }
         }
     }
+    destroy_detached(old);
     {
         let mut state = live();
         state.show = Some(show);
@@ -869,25 +902,37 @@ fn refit() {
     raise();
 }
 
-fn destroy_windows_keep_plan() {
-    let taken = {
+fn detach_windows() -> Vec<Win> {
+    let (old, end) = {
         let mut state = live();
         (
             std::mem::take(&mut state.windows),
-            std::mem::replace(&mut state.source, 0),
-            std::mem::replace(&mut state.brush, 0),
             std::mem::replace(&mut state.end_button, 0),
         )
     };
+    unsafe { drop_hwnd(end) };
+    old
+}
+
+fn destroy_detached(old: Vec<Win>) {
     unsafe {
-        for win in taken.0 {
+        for win in old {
             drop_hwnd(win.hwnd);
             drop_gdi(win.result);
         }
-        drop_hwnd(taken.3);
-        drop_gdi(taken.2);
-        drop_gdi(taken.1);
     }
+}
+
+fn show_pages_now() {
+    let pages = host_hwnds(Role::Page);
+    unsafe {
+        for hwnd in pages {
+            clear_click_through(hwnd);
+            set_alpha(hwnd, 255);
+            clear_layered(hwnd);
+        }
+    }
+    webview::reveal();
 }
 
 unsafe fn place_sentence(mons: &[Monitor]) {
@@ -1140,7 +1185,7 @@ unsafe fn snap_opaque() {
             mon.h,
             SWP_NOACTIVATE,
         );
-        if role != Role::Sentence && live().motion == MotionKind::Fade {
+        if layout::snap_clears_layered(live().motion) {
             clear_layered(hwnd);
         }
     }
@@ -1174,6 +1219,30 @@ unsafe fn clear_layered(hwnd: isize) {
         0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
     );
+}
+
+fn listen_for_escape() {
+    if !layout::exercise_escape_uses_hotkey(live().exercise) {
+        return;
+    }
+    unsafe {
+        let root = ROOT.load(Ordering::SeqCst);
+        if root == 0 {
+            return;
+        }
+        let window = HWND(root as *mut core::ffi::c_void);
+        let _ = UnregisterHotKey(Some(window), HOTKEY_ESC);
+        let _ = RegisterHotKey(Some(window), HOTKEY_ESC, MOD_NOREPEAT, u32::from(VK_ESCAPE.0));
+    }
+}
+
+fn silence_escape() {
+    unsafe {
+        let root = ROOT.load(Ordering::SeqCst);
+        if root != 0 {
+            let _ = UnregisterHotKey(Some(HWND(root as *mut core::ffi::c_void)), HOTKEY_ESC);
+        }
+    }
 }
 
 fn ensure_end_button() {
@@ -1223,6 +1292,7 @@ fn ensure_end_button() {
         ) else {
             return;
         };
+        let _ = SetWindowLongPtrW(btn, GWLP_ID, ID_END as isize);
         send_font(btn);
         live().end_button = btn.0 as isize;
     }

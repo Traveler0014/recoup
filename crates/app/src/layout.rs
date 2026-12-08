@@ -255,6 +255,58 @@ pub fn frame(
     }
 }
 
+pub const END_COMMAND: u32 = 1;
+
+/// 弹出按钮的 `HMENU` 不是控件号，点击带来的 id 是 0。结束按钮改认来源窗口。
+pub fn command_from_click(control_id: u32, source: isize, end_button: isize) -> u32 {
+    if end_button != 0 && source == end_button {
+        END_COMMAND
+    } else {
+        control_id
+    }
+}
+
+/// 短句窗口穿透点击，也不激活，键盘到不了。试看的 Esc 只能走热键。
+pub fn exercise_escape_uses_hotkey(exercise: bool) -> bool {
+    exercise
+}
+
+/// 一次把退出状态读完。调用方只许锁一次。
+pub fn still_exiting(phase_is_exit: bool, any_window: bool) -> bool {
+    phase_is_exit && any_window
+}
+
+/// 网页准备好之后怎么出现。滑入必须是不透明的，淡入才从全透明开始。
+pub fn page_reveal(motion: MotionKind) -> PageReveal {
+    match motion {
+        MotionKind::Fade => PageReveal { alpha: 0, slides: false },
+        MotionKind::Slide => PageReveal { alpha: 255, slides: true },
+    }
+}
+
+/// 进出结束都拆掉分层，滑入也不能留着全透明的分层窗口。
+pub fn snap_clears_layered(motion: MotionKind) -> bool {
+    let _ = motion;
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageReveal {
+    pub alpha: u8,
+    pub slides: bool,
+}
+
+/// 先绑新的父窗口，再拆旧的。两边的句柄不能是同一批。
+pub fn refit_pages(old: &[isize], new_hosts: &[isize]) -> (Vec<isize>, Vec<isize>) {
+    (new_hosts.to_vec(), old.to_vec())
+}
+
+/// 控件完成时用创建回调自己带的父窗口，不用完成序号去取列表。
+pub fn parent_for_completion(handler_hwnd: isize, completion_index: usize, hwnds: &[isize]) -> isize {
+    let _ = (completion_index, hwnds);
+    handler_hwnd
+}
+
 /// 网页这条路失败时画什么。有图就用图，否则是短句和边缘。
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,5 +459,47 @@ mod tests {
     fn a_failed_page_with_an_image_paints_the_image() {
         assert_eq!(fallback_paint(true), Painted::Image);
         assert_eq!(fallback_paint(false), Painted::Sentence);
+    }
+
+    #[test]
+    fn a_popup_end_button_is_the_end_command_even_when_its_id_is_zero() {
+        assert_eq!(command_from_click(0, 42, 42), END_COMMAND);
+        assert_eq!(command_from_click(0, 7, 42), 0);
+        assert_eq!(command_from_click(11, 9, 42), 11);
+        assert!(exercise_escape_uses_hotkey(true));
+        assert!(!exercise_escape_uses_hotkey(false));
+    }
+
+    #[test]
+    fn exit_state_is_one_snapshot() {
+        assert!(still_exiting(true, true));
+        assert!(!still_exiting(true, false));
+        assert!(!still_exiting(false, true));
+    }
+
+    #[test]
+    fn slide_reveal_is_opaque_and_both_motions_drop_the_layered_style() {
+        assert_eq!(page_reveal(MotionKind::Slide).alpha, 255);
+        assert!(page_reveal(MotionKind::Slide).slides);
+        assert_eq!(page_reveal(MotionKind::Fade).alpha, 0);
+        assert!(!page_reveal(MotionKind::Fade).slides);
+        assert!(snap_clears_layered(MotionKind::Slide));
+        assert!(snap_clears_layered(MotionKind::Fade));
+    }
+
+    #[test]
+    fn display_change_binds_the_new_parents_before_the_old_ones_go() {
+        let (bind, destroy) = refit_pages(&[1, 2], &[3, 4]);
+        assert_eq!(bind, vec![3, 4]);
+        assert_eq!(destroy, vec![1, 2]);
+        assert!(bind.iter().all(|hwnd| !destroy.contains(hwnd)));
+    }
+
+    #[test]
+    fn an_out_of_order_controller_keeps_the_parent_it_was_created_with() {
+        let hwnds = [10_isize, 20];
+        assert_eq!(parent_for_completion(20, 0, &hwnds), 20);
+        assert_ne!(parent_for_completion(20, 0, &hwnds), hwnds[0]);
+        assert_eq!(parent_for_completion(10, 1, &hwnds), 10);
     }
 }
