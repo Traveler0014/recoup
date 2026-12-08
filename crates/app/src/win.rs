@@ -819,7 +819,7 @@ fn destroy_now() {
         (hwnds, source, brush, end_button, results)
     };
     silence_escape();
-    webview::close_and_wait();
+    let pending = webview::begin_close();
     unsafe {
         for hwnd in hwnds {
             drop_hwnd(hwnd);
@@ -831,6 +831,7 @@ fn destroy_now() {
         drop_gdi(brush);
         drop_gdi(source);
     }
+    webview::finish_close(pending);
     with_shell(|shell| shell.rest_id = None);
     BUSY.store(false, Ordering::SeqCst);
 }
@@ -892,7 +893,7 @@ fn refit() {
     match layout::refit_handoff(phase == Phase::Enter) {
         layout::RefitHandoff::ShowThenDrop => {
             if !catch_up_enter() {
-                destroy_detached(old);
+                abandon_overrun(old);
                 return;
             }
         }
@@ -924,6 +925,15 @@ fn detach_windows() -> Vec<Win> {
     };
     unsafe { drop_hwnd(end) };
     old
+}
+
+fn abandon_overrun(mut old: Vec<Win>) {
+    for step in layout::overrun_teardown() {
+        match step {
+            layout::Teardown::DropTracked => destroy_detached(std::mem::take(&mut old)),
+            layout::Teardown::Close => destroy_now(),
+        }
+    }
 }
 
 fn destroy_detached(old: Vec<Win>) {
@@ -965,10 +975,7 @@ fn catch_up_enter() -> bool {
         .unwrap_or(0);
     let elapsed = started.elapsed().as_millis() as u32;
     match layout::refit_while_entering(motion, elapsed, motion_ms, height) {
-        layout::RefitMotion::Overrun => {
-            destroy_now();
-            false
-        }
+        layout::RefitMotion::Overrun => false,
         layout::RefitMotion::Finished => {
             unsafe {
                 accept_clicks(&windows);

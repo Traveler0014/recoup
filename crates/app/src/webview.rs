@@ -279,15 +279,20 @@ pub fn reparent(hwnds: &[isize]) {
     }
 }
 
-pub fn close_and_wait() {
+pub struct PendingClose {
+    wait: bool,
+}
+
+/// 先关掉控件，窗口还可以接着拆。等浏览器退出放到 `finish_close`。
+pub fn begin_close() -> Option<PendingClose> {
     if IN_CLOSE.swap(true, Ordering::SeqCst) {
-        return;
+        return None;
     }
     let (controllers, has_env) = {
         let mut slot = WEB.lock().unwrap_or_else(|e| e.into_inner());
         let Some(web) = slot.as_mut() else {
             IN_CLOSE.store(false, Ordering::SeqCst);
-            return;
+            return None;
         };
         web.closing = true;
         let ctrls: Vec<*mut c_void> = web.controllers.drain(..).map(|item| item.0).collect();
@@ -298,7 +303,14 @@ pub fn close_and_wait() {
             close_one(ctrl);
         }
     }
-    if has_env {
+    Some(PendingClose { wait: has_env })
+}
+
+pub fn finish_close(pending: Option<PendingClose>) {
+    let Some(pending) = pending else {
+        return;
+    };
+    if pending.wait {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(3) {
             if exited() {
@@ -313,6 +325,11 @@ pub fn close_and_wait() {
         let _ = std::fs::remove_dir_all(&web.profile);
     }
     IN_CLOSE.store(false, Ordering::SeqCst);
+}
+
+pub fn close_and_wait() {
+    let pending = begin_close();
+    finish_close(pending);
 }
 
 fn failed_message() -> Option<String> {

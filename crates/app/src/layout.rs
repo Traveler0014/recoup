@@ -355,6 +355,17 @@ pub fn refit_handoff(entering: bool) -> RefitHandoff {
     }
 }
 
+/// 进入已经超时。先拆掉还拿着的旧窗口，再做可能堵住的关闭。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Teardown {
+    DropTracked,
+    Close,
+}
+
+pub fn overrun_teardown() -> [Teardown; 2] {
+    [Teardown::DropTracked, Teardown::Close]
+}
+
 /// 进入收成停留时，页面要吃点击。短句一直穿透。
 pub fn clear_click_through_on_settle(sentence: bool) -> bool {
     !sentence
@@ -571,6 +582,10 @@ mod tests {
         assert!(!hold_image_until_frame(false));
         assert_eq!(refit_handoff(true), RefitHandoff::ShowThenDrop);
         assert_eq!(refit_handoff(false), RefitHandoff::DropOld);
+        assert_eq!(
+            overrun_teardown(),
+            [Teardown::DropTracked, Teardown::Close]
+        );
         assert!(clear_click_through_on_settle(false));
         assert!(!clear_click_through_on_settle(true));
         assert!(reveal_on_refit(true));
