@@ -656,9 +656,17 @@ fn stop_private_profile(profile: &PathBuf) {
     if std::fs::write(&script_path, bytes).is_err() {
         return;
     }
-    let _ = Command::new("powershell.exe")
+    match Command::new("powershell.exe")
         .args(sweeper_launch_args(&script_path))
-        .output();
+        .output()
+    {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            eprintln!("休息窗口的浏览器没停干净：{err}");
+        }
+        Err(err) => eprintln!("休息窗口的浏览器没停干净：{err}"),
+    }
     let _ = std::fs::remove_file(&script_path);
 }
 

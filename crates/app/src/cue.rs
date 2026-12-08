@@ -244,10 +244,13 @@ pub fn sweeper_script(needles: &[String]) -> String {
 }
 
 /// `-File` 的参数里不能出现配置目录，否则清扫进程会把自己算进去。
+/// `Bypass` 只作用于这一次进程。客户端默认 Restricted，会拒绝 `.ps1`。
 pub fn sweeper_launch_args(script: &Path) -> Vec<String> {
     vec![
         "-NoProfile".into(),
         "-NonInteractive".into(),
+        "-ExecutionPolicy".into(),
+        "Bypass".into(),
         "-File".into(),
         script.display().to_string(),
     ]
@@ -504,10 +507,15 @@ mod tests {
             profile
         ));
         let script = Path::new(r"C:\Users\A B\recoup-data\rest-stop-1.ps1");
-        let launch = sweeper_launch_args(script).join(" ");
+        let args = sweeper_launch_args(script);
+        let launch = args.join(" ");
+        assert!(args
+            .windows(2)
+            .any(|pair| { pair[0] == "-ExecutionPolicy" && pair[1] == "Bypass" }));
+        assert!(args.iter().any(|arg| arg == "-File"));
+        assert!(!args.iter().any(|arg| arg == "-Command"));
         assert!(!command_matches_profile(&launch, profile));
         assert!(!launch.contains("rest-profile-9"));
-        assert!(!launch.contains("-Command"));
         let body = sweeper_script(&profile_stop_needles(profile));
         assert!(body.contains("$PID"));
         assert!(command_matches_profile(&body, profile));
