@@ -340,6 +340,21 @@ pub fn hold_image_until_frame(entering: bool) -> bool {
     entering
 }
 
+/// 进入中的新窗口还藏着。先摆好并露出来，再拆旧窗口，中间才不会露出桌面。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefitHandoff {
+    ShowThenDrop,
+    DropOld,
+}
+
+pub fn refit_handoff(entering: bool) -> RefitHandoff {
+    if entering {
+        RefitHandoff::ShowThenDrop
+    } else {
+        RefitHandoff::DropOld
+    }
+}
+
 /// 进入收成停留时，页面要吃点击。短句一直穿透。
 pub fn clear_click_through_on_settle(sentence: bool) -> bool {
     !sentence
@@ -554,6 +569,8 @@ mod tests {
         );
         assert!(hold_image_until_frame(true));
         assert!(!hold_image_until_frame(false));
+        assert_eq!(refit_handoff(true), RefitHandoff::ShowThenDrop);
+        assert_eq!(refit_handoff(false), RefitHandoff::DropOld);
         assert!(clear_click_through_on_settle(false));
         assert!(!clear_click_through_on_settle(true));
         assert!(reveal_on_refit(true));

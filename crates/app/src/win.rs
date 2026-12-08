@@ -889,10 +889,16 @@ fn refit() {
             }
         }
     }
-    destroy_detached(old);
-    if phase == Phase::Enter && !catch_up_enter() {
-        return;
+    match layout::refit_handoff(phase == Phase::Enter) {
+        layout::RefitHandoff::ShowThenDrop => {
+            if !catch_up_enter() {
+                destroy_detached(old);
+                return;
+            }
+        }
+        layout::RefitHandoff::DropOld => {}
     }
+    destroy_detached(old);
     {
         let mut state = live();
         state.show = Some(show);
