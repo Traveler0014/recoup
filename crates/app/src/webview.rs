@@ -313,16 +313,19 @@ pub fn finish_close(pending: Option<PendingClose>) {
     if pending.wait {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(3) {
-            let pumped = pump_once();
-            if exited() && !pumped {
-                break;
-            }
-            if !pumped {
-                std::thread::sleep(Duration::from_millis(15));
+            match pump_once() {
+                crate::layout::PumpStep::Quit => break,
+                crate::layout::PumpStep::Empty => {
+                    if exited() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                crate::layout::PumpStep::Message => {}
             }
         }
     }
-    while pump_once() {}
+    while crate::layout::continue_pump(pump_once()) {}
     close_arrived();
     let still_open = open_controllers();
     if let Some(web) = clear() {
@@ -392,19 +395,19 @@ fn clear() -> Option<Web> {
     Some(web)
 }
 
-fn pump_once() -> bool {
+fn pump_once() -> crate::layout::PumpStep {
     unsafe {
         let mut msg = MSG::default();
         if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-            return false;
+            return crate::layout::PumpStep::Empty;
         }
         if msg.message == WM_QUIT {
             PostQuitMessage(msg.wParam.0 as i32);
-            return true;
+            return crate::layout::PumpStep::Quit;
         }
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
-        true
+        crate::layout::PumpStep::Message
     }
 }
 

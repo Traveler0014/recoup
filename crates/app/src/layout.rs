@@ -376,6 +376,19 @@ pub fn may_delete_profile(unclosed: usize) -> bool {
     unclosed == 0
 }
 
+/// 泵消息的结果。退出不能再当成「还有消息」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PumpStep {
+    Empty,
+    Message,
+    Quit,
+}
+
+/// 只有普通消息才继续抽队列。退出或空队列都停，关闭才能结束。
+pub fn continue_pump(step: PumpStep) -> bool {
+    step == PumpStep::Message
+}
+
 /// 进入收成停留时，页面要吃点击。短句一直穿透。
 pub fn clear_click_through_on_settle(sentence: bool) -> bool {
     !sentence
@@ -601,6 +614,9 @@ mod tests {
         assert!(!late_controller_must_close(true, false));
         assert!(!may_delete_profile(1));
         assert!(may_delete_profile(0));
+        assert!(continue_pump(PumpStep::Message));
+        assert!(!continue_pump(PumpStep::Empty));
+        assert!(!continue_pump(PumpStep::Quit));
         assert!(clear_click_through_on_settle(false));
         assert!(!clear_click_through_on_settle(true));
         assert!(reveal_on_refit(true));
