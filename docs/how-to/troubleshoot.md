@@ -1,12 +1,14 @@
 # 排错
 
-## `recoup` 一启动就退出
+## `recoup` 在 Linux 上不能开窗口
 
-这是当前入口。它只说明窗口壳还没接上。改跑：
+发布的 `recoup.exe` 只在 Windows 上打开。Linux 上这条命令会说明并退出。核对身体用试跑页：
 
 ```bash
 cargo run -p recoup-demo -- --debug
 ```
+
+Windows 上马上看通知或休息：`recoup.exe --exercise posture`、`--exercise water`、`--exercise rest`。
 
 ## 端口打不开
 

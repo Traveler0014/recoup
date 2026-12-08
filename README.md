@@ -1,19 +1,19 @@
 # 喘息 / Recoup
 
 本地运行的身体模型。六项内部储备按在场、离开和做功演进，触发器决定何时说一句话。
-程序不联网、不登录、不上传数据。
+程序不登录、不上传数据。缺省不联网。只有休息内容选了线上网页时，才会打开你给出的地址。
 
 ## 当前状态
 
-身体模型的 core、五个插件和临时试跑页可以跑。
-Windows 窗口壳还没接上采样，`recoup` 会说明并退出。旧的过场层源文件留在 `crates/app`，不参与编译。
+身体模型的 core、五个插件、试跑页和 Windows 壳可以跑。
+`recoup.exe` 在 Windows 上采样。姿势和喝水的开口弹出通知，对焦环和后台满了的开口自动进入休息。旧的过场层源文件留在 `crates/app`，不参与编译。
 
 | 能力 | 状态 |
 |---|---|
 | 演进、做功、折叠、事件日志 | `recoup-core`，默认测试覆盖 |
 | 五个插件、链式遍历、表面和修复计时 | `recoup-triggers`，不依赖窗口 |
 | 试跑页：内部数值、样本、做功、debug 记录 | `cargo run -p recoup-demo`，Windows 和 Linux 都能开 |
-| 窗口采样、托盘、休息表面 | 未接线 |
+| 采样、通知、休息表面 | `recoup.exe`，Windows。托盘还没有 |
 
 ## 快速开始
 
@@ -34,7 +34,7 @@ cargo run -p recoup-demo -- --debug
 
 ## 文档
 
-教程、操作指南和参考说的是现在能跑的 core、五个插件和试跑页。窗口壳、各场景下改不改返回，以及键路径，还没做。当前能跑的入口是上面的试跑页。
+教程、操作指南和参考说的是现在能跑的 core、五个插件、试跑页和 Windows 壳。各场景下改不改返回，以及键路径，还没做。核对数值仍用试跑页。
 
 | 目标 | 文档 |
 |---|---|
@@ -62,7 +62,7 @@ cargo run -p recoup-demo -- --debug
 crates/core/      样本、身体、演进、做功、折叠、事件日志；不依赖 UI
 crates/triggers/  五个插件、链式遍历、表面和修复计时；只依赖 core
 crates/demo/      临时试跑页。Windows 和 Linux 用同一条命令
-crates/app/       窗口壳。源文件还在，入口尚未接线
+crates/app/       Windows 壳。采样、通知、休息表面
 docs/             教程、操作指南、参考、说明
 ```
 
@@ -73,7 +73,9 @@ cargo test
 cargo run -p recoup-demo -- --debug
 ```
 
-`cargo test` 默认跑 core、触发器和试跑宿主，不编窗口壳。
+`cargo test` 默认跑 core、触发器、试跑宿主和壳的判定。Win32 窗口只在 Windows 目标里编译。
+
+Windows 上打开发布的 `dist/recoup.exe`，或 `cargo run -p recoup-app`。`--help` 列出休息内容和试看。日常运行不加 `--exercise`。
 
 ## 许可
 

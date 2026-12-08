@@ -1,6 +1,6 @@
 # 自检
 
-没有 `recoup selftest`。窗口壳还没接线。
+没有 `recoup selftest`。壳的通知和休息判定在 `cargo test` 里。Win32 窗口只在 Windows 目标里编译。
 
 ## 跑测试
 
@@ -8,7 +8,7 @@
 cargo test
 ```
 
-默认成员是 `recoup-core`、`recoup-triggers` 和 `recoup-demo`。不编窗口壳。
+默认成员是 `recoup-core`、`recoup-triggers`、`recoup-demo` 和 `recoup-app`。
 
 core 覆盖演进、做功、折叠和配置拒绝。触发器覆盖开口、冷却、全屏、表面和修复关闭。这些测试不画窗口。
 

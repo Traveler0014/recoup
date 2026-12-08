@@ -4,9 +4,9 @@
 储备怎么涨、怎么落，以 [身体模型](body.md) 为准。
 规则和模块边界冲突时，规则以身体模型为准，文件怎么拆以本文为准。
 
-代码里现在有 `recoup-core`、五个插件（`film`、`cramp`、`posture`、`stuck`、`water`）和试跑页 `recoup-demo`。窗口壳还没采样，运行 `recoup` 会说明并退出。核对演进用 `cargo run -p recoup-demo`。
+代码里现在有 `recoup-core`、五个插件（`film`、`cramp`、`posture`、`stuck`、`water`）、试跑页 `recoup-demo` 和 Windows 壳 `recoup`。核对演进用 `cargo run -p recoup-demo`。
 
-姿势、`Ease`、喝水与倒茶各自手记、按触发时刻聚合，以及点完成认最长的一段离席，已经在 `recoup-triggers` 和试跑页里。各场景下插件改返回哪一种、键路径、窗口壳，还没做。
+姿势、`Ease`、喝水与倒茶各自手记、按触发时刻聚合，以及点完成认最长的一段离席，已经在 `recoup-triggers` 和试跑页里。窗口壳在 Windows 上采样，并按开口上已有的种类弹出通知或进入休息。各场景下插件改返回哪一种、键路径，还没做。托盘还没有。
 
 ## 前提
 
@@ -19,9 +19,9 @@
 `Clock` 可以留下。
 它只提供毫秒和测试里的假时钟，不是账本 API 的外壳。
 
-`crates/app` 里的窗口文件先留在仓库里。
+`crates/app` 里旧的过场层源文件先留着，当前入口不编译它们。
 core 的公开类型换掉之后，app 不再调用旧入口。
-`recoup` 现在只说明窗口壳还没接上并退出。没有 `run` 和 `gui` 子命令。
+`recoup` 在 Windows 上采样。`whisper` 弹出通知，`settle` 用已经拍板的接受做功打开表面并进入休息。没有 `run` 和 `gui` 子命令。
 这是把旧调用摘掉，不是留一层兼容。
 
 ## 三个 crate
@@ -34,8 +34,8 @@ core 的公开类型换掉之后，app 不再调用旧入口。
 
 core 不依赖 triggers。
 触发器若放在 app 里，Linux 上就测不到。
-app 仍是 Windows-only，不进默认测试成员。
-`default-members` 加上 `crates/triggers`。
+app 的判定在 Linux 上测，Win32 绘制只在 Windows 目标里编译。
+`default-members` 包含 `crates/triggers` 和 `crates/app`。
 
 判定和执行分开。
 triggers 返回要追加的事件，以及要给界面的动作。
@@ -220,7 +220,7 @@ core 测 `evolve`、`act`、`fold`、离散位去重、心跳断层、`water_res
 triggers 用假事件列表当库。
 测试锁链式遍历、开口、冷却、点完成认最长离席、姿势切换、喝水与倒茶分手记、拒绝 settle，以及表面和修复关闭。
 各场景下改返回哪一种，还没有写成另一套判断。
-不链接 app，不画窗口。
+不链接 app 的窗口，不在 triggers 的测试里画窗口。app 自己的测试锁通知和休息，也不画窗口。
 
 旧的 `acceptance_m0` 和 `schedule_acceptance` 随旧模块删除。
 不把它们改写成对新模型的适配。
@@ -228,9 +228,9 @@ triggers 用假事件列表当库。
 
 ## 和代码的差距
 
-仓库里已经有 `recoup-core`、五个插件，以及 `recoup-demo`。`recoup` 只说明窗口壳还没接上并退出。
+仓库里已经有 `recoup-core`、五个插件、`recoup-demo`，以及 Windows 壳 `recoup`。壳在开口放行后弹出通知或进入休息，不改遍历。
 
-还没写进代码的，是窗口壳上的采样、托盘和休息表面绘制，各场景下插件改返回哪一种，以及键路径。试跑页上的表面只是内存里的通道名单。
+还没写进代码的，是托盘、各场景下插件改返回哪一种，以及键路径。试跑页上的表面只是内存里的通道名单。
 
 ## 不做
 

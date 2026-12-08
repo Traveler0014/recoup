@@ -4,9 +4,27 @@
 
 ## `recoup`
 
-`cargo run -p recoup-app`，或编出来的 `recoup`。
+`cargo run -p recoup-app`，或 Windows 上的 `recoup.exe`。
 
-不读参数。打印窗口壳还没接上身体模型，并提示改跑 `recoup-demo`，然后退出。
+```text
+recoup [--rest image|html|web] [--file 路径] [--url 网址] [--exercise posture|water|rest] [--dir 目录]
+```
+
+在 Windows 上常驻，大约每秒采样一次。姿势、喝水（以及烧屏）的开口弹出通知。对焦环、后台满了的开口用已经拍板的接受做功打开表面，并进入休息。
+
+| 参数 | 作用 |
+|---|---|
+| `--rest image` | 缺省。本地图片铺满屏幕。不给 `--file` 时用包内的图 |
+| `--rest html` | 本地 HTML。不给 `--file` 时用包内那页 |
+| `--rest web --url` | 线上网页。地址要以 `http://` 或 `https://` 开头 |
+| `--file` | 换一张 24 位 BMP，或一份自己的 HTML |
+| `--exercise posture` | 马上弹出姿势那句。不写日常数据目录 |
+| `--exercise water` | 马上弹出喝水那句 |
+| `--exercise rest` | 马上进入休息。图片模式按 Esc 或「结束试看」离开 |
+| `--dir` | 数据目录。默认是可执行文件旁边的 `recoup-data/` |
+| `--help`、`-h` | 打印用法并退出 |
+
+Linux 上没有窗口，这条命令说明后退出。试看三档不写日常库。
 
 ## `recoup-demo`
 
