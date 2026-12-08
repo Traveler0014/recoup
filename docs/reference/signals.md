@@ -13,4 +13,4 @@
 这些位收成 `Presence`：`active_input`、`screen_on`、`locked`、`fullscreen`、`away`。
 `away` 由锁屏、熄屏或空闲达到 `session_gap` 折出来。
 
-没有演示模式，也没有把全屏记成离席。全屏只影响六个只读触发器放不放行 `settle`。
+没有演示模式，也没有把全屏记成离席。全屏不改变储备怎么涨。这一版的遍历不因为全屏丢掉开口。

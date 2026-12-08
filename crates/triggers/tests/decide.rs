@@ -255,6 +255,104 @@ fn input_before_clear_keeps_surface() {
 }
 
 #[test]
+fn water_urgency_takes_the_higher() {
+    let mut body = Body::new(&rates());
+    body.fresh = 0;
+    body.prepee = lines().prepee_line + 1;
+    let tea_low = speak_water(&body);
+    let fresh_full = fresh_urgency(body.fresh);
+    let tea_just = high_urgency(body.prepee, lines().prepee_line, rates().prepee_cap);
+    assert!(tea_just < fresh_full);
+    assert_eq!(tea_low, fresh_full.max(tea_just));
+
+    body.fresh = lines().fresh_line - 1;
+    body.prepee = rates().prepee_cap;
+    let tea_full = speak_water(&body);
+    let fresh_just = fresh_urgency(body.fresh);
+    let tea_top = high_urgency(body.prepee, lines().prepee_line, rates().prepee_cap);
+    assert!(fresh_just < tea_top);
+    assert_eq!(tea_full, fresh_just.max(tea_top));
+}
+
+fn speak_water(body: &Body) -> i64 {
+    walk(
+        body,
+        &present(true, false),
+        &Session::default(),
+        0,
+        &[],
+        &rates(),
+        &lines(),
+    )
+    .opening
+    .unwrap()
+    .urgency
+}
+
+fn fresh_urgency(fresh: i64) -> i64 {
+    let line = lines().fresh_line;
+    ((line - fresh) as i128 * 1_000_000 / line as i128) as i64
+}
+
+fn high_urgency(value: i64, line: i64, cap: i64) -> i64 {
+    ((value - line) as i128 * 1_000_000 / (cap - line) as i128) as i64
+}
+
+#[test]
+fn settle_label_does_not_stop_the_walk() {
+    let mut body = Body::new(&rates());
+    body.cramp = lines().cramp_line + 1;
+    let session = Session {
+        surface: Some(Surface {
+            channels: vec![RepairChannel::Cramp],
+        }),
+        ..Session::default()
+    };
+    let away = Presence {
+        active_input: false,
+        screen_on: false,
+        locked: true,
+        fullscreen: true,
+        away: true,
+    };
+    for presence in [present(true, true), away] {
+        let req = walk(&body, &presence, &session, 0, &[], &rates(), &lines())
+            .opening
+            .unwrap();
+        assert_eq!(req.id, CRAMP);
+        assert_eq!(req.kind, Kind::Settle);
+        assert_eq!(req.fullscreen, OnFullscreen::Hold);
+    }
+
+    let req = walk(
+        &body_over_film(),
+        &present(false, true),
+        &Session::default(),
+        0,
+        &[],
+        &rates(),
+        &lines(),
+    )
+    .opening
+    .unwrap();
+    assert_eq!(req.id, FILM);
+    assert_eq!(req.kind, Kind::Whisper);
+}
+
+#[test]
+fn input_turns_solo_film_repair_off() {
+    let mut body = Body::new(&rates());
+    body.repair_film = true;
+    let session = Session {
+        film_solo_since: Some(0),
+        ..Session::default()
+    };
+    let m = maintenance(session, &body, &present(true, false), 1_000, &lines());
+    assert_eq!(m.repairs_off, vec![RepairChannel::Film]);
+    assert!(m.session.film_solo_since.is_none());
+}
+
+#[test]
 fn other_plugins_prompt_does_not_cool_this_one() {
     let body = body_over_film();
     let prompts = vec![PromptRecord {
