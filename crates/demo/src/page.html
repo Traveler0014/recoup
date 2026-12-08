@@ -143,8 +143,10 @@ function render() {
     promptEl.innerHTML = `<div>${state.spoken.text}</div>
       <div style="margin-top:8px">
         ${state.spoken.id === "water"
-          ? '<button data-choice="sip">一口</button><button data-choice="cup">一杯</button><button data-choice="void">倒茶</button><button data-choice="dismiss">点掉</button>'
-          : '<button data-choice="ok">接受</button><button data-choice="dismiss">点掉</button>'}
+          ? '<button data-choice="sip">一口</button><button data-choice="cup">一杯</button><button data-choice="void">倒茶</button>'
+          : '<button data-choice="ok">接受</button>'}
+        <button data-complete="1">点完成</button>
+        <button data-choice="dismiss">点掉</button>
       </div>`;
   } else {
     promptEl.textContent = "这一拍没有开口。";
@@ -157,6 +159,7 @@ function render() {
 document.body.addEventListener("click", (ev) => {
   const t = ev.target;
   if (t.dataset.ms) api("/api/advance", { ms: Number(t.dataset.ms) });
+  if (t.dataset.complete && state.spoken) api("/api/complete", {});
   if (t.dataset.choice && state.spoken) api("/api/accept", { id: state.spoken.id, choice: t.dataset.choice });
 });
 document.getElementById("input").addEventListener("change", (e) => {

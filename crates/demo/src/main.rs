@@ -154,6 +154,7 @@ fn dispatch(world: &mut World, method: &str, path: &str, body: &str) -> serde_js
                 v.get("action").and_then(|x| x.as_str()).unwrap_or(""),
             ));
         }
+        "/api/complete" => world.complete_spoken(),
         _ => {}
     }
     world.state()
