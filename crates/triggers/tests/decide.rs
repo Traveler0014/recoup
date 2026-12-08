@@ -1,7 +1,7 @@
 use recoup_core::{Body, Config, Presence, RepairChannel};
 use recoup_triggers::{
-    accept, maintenance, poll, Choice, Kind, OnFullscreen, PromptRecord, Session, Surface, CRAMP,
-    FILM, FRESH, PREPEE, SILT,
+    accept, maintenance, walk, Choice, Kind, OnFullscreen, PromptRecord, Seat, Session, Surface,
+    CRAMP, FILM, POSTURE, STUCK, WATER,
 };
 
 fn lines() -> recoup_core::Lines {
@@ -29,107 +29,168 @@ fn body_over_film() -> Body {
 }
 
 #[test]
-fn film_whisper_while_fullscreen_settle_holds() {
-    let mut body = body_over_film();
-    body.cramp = lines().cramp_line + 5_000;
-    let req = poll(
-        &body,
-        &present(true, true),
+fn film_still_whispers_the_same_line() {
+    let out = walk(
+        &body_over_film(),
+        &present(true, false),
+        &Session::default(),
         0,
         &[],
         &rates(),
         &lines(),
-        false,
-    )
-    .unwrap();
+    );
+    let req = out.opening.unwrap();
     assert_eq!(req.id, FILM);
     assert_eq!(req.kind, Kind::Whisper);
-    body.film = 0;
-    assert!(poll(
-        &body,
-        &present(true, true),
-        0,
-        &[],
-        &rates(),
-        &lines(),
-        false
-    )
-    .is_none());
-    let req = poll(
+    assert_eq!(req.fullscreen, OnFullscreen::Allow);
+    assert_eq!(req.text, "视网膜快烧屏了，移开视线眨一分钟刷新");
+}
+
+#[test]
+fn cramp_still_settles_and_changes_line_with_silt() {
+    let mut body = Body::new(&rates());
+    body.cramp = lines().cramp_line + 1;
+    let out = walk(
         &body,
         &present(true, false),
+        &Session::default(),
         0,
         &[],
         &rates(),
         &lines(),
-        false,
+    );
+    let req = out.opening.unwrap();
+    assert_eq!(req.id, CRAMP);
+    assert_eq!(req.kind, Kind::Settle);
+    assert_eq!(req.fullscreen, OnFullscreen::Hold);
+    assert_eq!(req.text, "对焦环卡死在近处了，看远处几分钟拧松上点润滑");
+
+    body.silt = lines().silt_line;
+    let req = walk(
+        &body,
+        &present(true, false),
+        &Session::default(),
+        0,
+        &[],
+        &rates(),
+        &lines(),
     )
+    .opening
     .unwrap();
     assert_eq!(req.id, CRAMP);
-    assert_eq!(req.fullscreen, OnFullscreen::Hold);
+    assert_eq!(
+        req.text,
+        "对焦环卡死了，人也坐坨了，离座晃两分钟，看远把两样一块儿松开。"
+    );
 }
 
 #[test]
-fn one_prompt_and_water_wins_ties() {
+fn posture_and_stuck_keep_their_lines() {
     let mut body = Body::new(&rates());
-    body.prepee = rates().prepee_cap;
-    body.fresh = 0;
-    let req = poll(
-        &body,
-        &present(false, false),
-        0,
-        &[],
-        &rates(),
-        &lines(),
-        false,
-    )
-    .unwrap();
-    assert_eq!(req.id, PREPEE);
-}
-
-#[test]
-fn surface_blocks_fatigue_not_tea() {
-    let mut body = body_over_film();
-    body.prepee = rates().prepee_cap;
-    let req = poll(
-        &body,
-        &present(false, false),
-        0,
-        &[],
-        &rates(),
-        &lines(),
-        true,
-    )
-    .unwrap();
-    assert_eq!(req.id, PREPEE);
-}
-
-#[test]
-fn cooldown_suppresses_repeat() {
-    let body = body_over_film();
-    let prompts = vec![PromptRecord {
-        at_ms: 0,
-        trigger: FILM.into(),
-    }];
-    assert!(poll(
+    body.silt = lines().silt_line + 1;
+    let req = walk(
         &body,
         &present(true, false),
-        1_000,
-        &prompts,
+        &Session::default(),
+        0,
+        &[],
         &rates(),
         &lines(),
-        false
     )
-    .is_none());
+    .opening
+    .unwrap();
+    assert_eq!(req.id, POSTURE);
+    assert_eq!(req.kind, Kind::Whisper);
+    assert_eq!(
+        req.text,
+        "人像外卖面一样坐坨了，坐着闭眼拌不开，起来走两步抖散"
+    );
+
+    body.silt = 0;
+    body.stuck = lines().stuck_line + 1;
+    let req = walk(
+        &body,
+        &present(true, false),
+        &Session::default(),
+        0,
+        &[],
+        &rates(),
+        &lines(),
+    )
+    .opening
+    .unwrap();
+    assert_eq!(req.id, STUCK);
+    assert_eq!(req.kind, Kind::Settle);
+    assert_eq!(req.fullscreen, OnFullscreen::Hold);
+    assert_eq!(req.text, "脑子后台挂满了，离开屏幕划掉几个");
 }
 
 #[test]
-fn silt_dismiss_does_not_change_body() {
-    let body = Body::new(&rates());
-    let session = Session::default();
-    let got = accept(session, SILT, Choice::Dismiss, 0, &lines());
+fn water_keeps_both_sentences() {
+    let mut body = Body::new(&rates());
+    body.fresh = lines().fresh_line - 1;
+    let req = walk(
+        &body,
+        &present(true, false),
+        &Session::default(),
+        0,
+        &[],
+        &rates(),
+        &lines(),
+    )
+    .opening
+    .unwrap();
+    assert_eq!(req.id, WATER);
+    assert_eq!(req.kind, Kind::Whisper);
+    assert_eq!(req.fullscreen, OnFullscreen::Allow);
+    assert_eq!(req.text, "壶里白水见底了，续一口，或者续一杯");
+
+    body.fresh = lines().fresh_line;
+    body.prepee = rates().prepee_cap;
+    let tea = walk(
+        &body,
+        &present(true, false),
+        &Session::default(),
+        0,
+        &[],
+        &rates(),
+        &lines(),
+    )
+    .opening
+    .unwrap();
+    assert_eq!(tea.id, WATER);
+    assert_eq!(tea.text, "泡好的茶攒够一壶了，一次倒掉");
+
+    body.fresh = 0;
+    let both = walk(
+        &body,
+        &present(true, false),
+        &Session::default(),
+        0,
+        &[],
+        &rates(),
+        &lines(),
+    )
+    .opening
+    .unwrap();
+    assert_eq!(
+        both.text,
+        "壶里白水见底了，续一口，或者续一杯泡好的茶攒够一壶了，一次倒掉"
+    );
+}
+
+#[test]
+fn posture_dismiss_does_not_change_seat() {
+    let got = accept(
+        Session::default(),
+        Seat::Stand,
+        POSTURE,
+        Choice::Dismiss,
+        0,
+        &lines(),
+    );
     assert!(got.works.is_empty());
-    assert_eq!(body, Body::new(&rates()));
+    assert_eq!(got.seat, Seat::Stand);
 }
 
 #[test]
@@ -194,44 +255,20 @@ fn input_before_clear_keeps_surface() {
 }
 
 #[test]
-fn cramp_changes_line_when_silt_is_over() {
-    let mut body = Body::new(&rates());
-    body.cramp = lines().cramp_line + 1;
-    body.silt = lines().silt_line;
-    let req = poll(
+fn other_plugins_prompt_does_not_cool_this_one() {
+    let body = body_over_film();
+    let prompts = vec![PromptRecord {
+        at_ms: 0,
+        trigger: CRAMP.into(),
+    }];
+    let out = walk(
         &body,
         &present(true, false),
-        0,
-        &[],
+        &Session::default(),
+        1_000,
+        &prompts,
         &rates(),
         &lines(),
-        false,
-    )
-    .unwrap();
-    assert_eq!(req.id, CRAMP);
-    assert!(req.text.contains("坐坨"));
-}
-
-#[test]
-fn away_does_not_speak() {
-    let mut away = present(false, false);
-    away.away = true;
-    assert!(poll(&body_over_film(), &away, 0, &[], &rates(), &lines(), false,).is_none());
-}
-
-#[test]
-fn fresh_below_line_asks_for_water() {
-    let mut body = Body::new(&rates());
-    body.fresh = lines().fresh_line - 1;
-    let req = poll(
-        &body,
-        &present(true, false),
-        0,
-        &[],
-        &rates(),
-        &lines(),
-        false,
-    )
-    .unwrap();
-    assert_eq!(req.id, FRESH);
+    );
+    assert_eq!(out.opening.unwrap().id, FILM);
 }

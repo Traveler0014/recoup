@@ -137,13 +137,16 @@ function render() {
     ["后台在修", state.repair.stuck],
     ["边缘已够", state.edge_clear],
   ].map(([k, v]) => `<span>${k}：${v ? "是" : "否"}</span>`).join("")
+    + `<span>坐站：${state.seat === "stand" ? "站着" : "坐着"}</span>`
     + `<span>休息表面：${state.surface ? state.surface.join("、") : "关"}</span>`;
   if (state.spoken) {
     promptEl.innerHTML = `<div>${state.spoken.text}</div>
       <div style="margin-top:8px">
-        <button data-choice="ok">接受</button>
+        ${state.spoken.id === "water"
+          ? '<button data-choice="sip">一口</button><button data-choice="cup">一杯</button><button data-choice="void">倒茶</button>'
+          : '<button data-choice="ok">接受</button>'}
+        <button data-complete="1">点完成</button>
         <button data-choice="dismiss">点掉</button>
-        ${state.spoken.id === "fresh" ? '<button data-choice="sip">一口</button><button data-choice="cup">一杯</button>' : ""}
       </div>`;
   } else {
     promptEl.textContent = "这一拍没有开口。";
@@ -156,6 +159,7 @@ function render() {
 document.body.addEventListener("click", (ev) => {
   const t = ev.target;
   if (t.dataset.ms) api("/api/advance", { ms: Number(t.dataset.ms) });
+  if (t.dataset.complete && state.spoken) api("/api/complete", {});
   if (t.dataset.choice && state.spoken) api("/api/accept", { id: state.spoken.id, choice: t.dataset.choice });
 });
 document.getElementById("input").addEventListener("change", (e) => {

@@ -9,7 +9,8 @@ use recoup_core::{
     Work, MILLI,
 };
 use recoup_triggers::{
-    accept, edge_clear, maintenance, poll, tray, Choice, PromptRecord, Request, Session,
+    accept, complete, edge_clear, maintenance, seat_after, tray, walk, Choice, PromptRecord,
+    Request, Seat, Session,
 };
 
 pub struct World {
@@ -22,6 +23,7 @@ pub struct World {
     pub idle_ms: i64,
     pub events: Vec<Event>,
     pub session: Session,
+    pub seat: Seat,
     pub prompts: Vec<PromptRecord>,
     pub spoken: Option<Request>,
     pub debug: bool,
@@ -117,6 +119,7 @@ impl World {
             idle_ms,
             events,
             session: Session::default(),
+            seat: Seat::Sit,
             prompts: Vec::new(),
             spoken: None,
             debug,
@@ -127,6 +130,7 @@ impl World {
             store,
         };
         world.persist_new(new_from);
+        world.seat = seat_after(&world.events, Seat::Sit);
         world.prompts = prompt_records(&world.events);
         world.settle();
         if debug {
@@ -227,7 +231,14 @@ impl World {
     }
 
     pub fn accept(&mut self, id: &str, choice: Choice) {
-        let got = accept(self.session.clone(), id, choice, self.now, &self.cfg.lines);
+        let got = accept(
+            self.session.clone(),
+            self.seat,
+            id,
+            choice,
+            self.now,
+            &self.cfg.lines,
+        );
         let repair = got
             .works
             .iter()
@@ -238,7 +249,45 @@ impl World {
         }
         self.spoken = None;
         self.session = got.session;
+        self.seat = got.seat;
         self.apply_works(got.works);
+        self.settle();
+    }
+
+    /// 点完成。离席按这句提示出现到这次点击之间最长的一段算，不够就不写。
+    pub fn complete_spoken(&mut self) {
+        let Some(trigger) = self.spoken.as_ref().map(|s| s.id) else {
+            return;
+        };
+        let prompt = self
+            .prompts
+            .iter()
+            .rev()
+            .find(|p| p.trigger == trigger)
+            .cloned();
+        let Some(prompt) = prompt else {
+            return;
+        };
+        let out = complete(
+            &self.events,
+            Some(&prompt),
+            self.now,
+            &self.cfg.rates,
+            &self.cfg.lines,
+        );
+        if !out.asked {
+            return;
+        }
+        let works: Vec<Work> = out
+            .works
+            .into_iter()
+            .filter(|work| matches!(work, Work::Ease { .. }))
+            .collect();
+        if works.is_empty() {
+            return;
+        }
+        self.spoken = None;
+        self.apply_works(works);
         self.settle();
     }
 
@@ -278,6 +327,10 @@ impl World {
                 s.channels.iter().map(|c| repair_name(*c)).collect::<Vec<_>>()
             }),
             "edge_clear": edge_clear(&self.session, &body, &self.cfg.lines),
+            "seat": match self.seat {
+                Seat::Sit => "sit",
+                Seat::Stand => "stand",
+            },
             "metrics": metric_json(&body, &self.cfg),
             "spoken": self.spoken.as_ref().map(|r| serde_json::json!({
                 "id": r.id,
@@ -357,6 +410,10 @@ impl World {
                     self.events
                         .push(Event::new(self.now, EventKind::RepairSet { channel, on }));
                 }
+                Work::Ease { channel, amount } => {
+                    self.events
+                        .push(Event::new(self.now, EventKind::Eased { channel, amount }));
+                }
             }
         }
         self.persist_new(before);
@@ -384,15 +441,16 @@ impl World {
         }
         self.session = m.session;
         let body = fold(&self.events, &self.cfg.rates).body;
-        if let Some(req) = poll(
+        let out = walk(
             &body,
             &bits,
+            &self.session,
             self.now,
             &self.prompts,
             &self.cfg.rates,
             &self.cfg.lines,
-            self.session.surface.is_some(),
-        ) {
+        );
+        if let Some(req) = out.opening {
             let before = self.events.len();
             self.events.push(Event::new(
                 self.now,
@@ -588,6 +646,7 @@ fn reason_name(reason: Reason) -> &'static str {
         Reason::Drink => "drink",
         Reason::Void => "void",
         Reason::WaterReset => "water_reset",
+        Reason::Ease => "ease",
     }
 }
 
@@ -740,6 +799,58 @@ mod tests {
         world.observe(2_000, 25_000, true, true, true, false);
         assert!(world.bits().locked);
         assert!(world.bits().away);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn complete_uses_the_longest_away_since_the_prompt() {
+        let dir = std::env::temp_dir().join(format!("recoup-demo-complete-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut world = World::open(&dir, false).unwrap();
+        world.advance(20 * 60_000);
+        assert!(world.spoken.as_ref().is_some_and(|r| r.id == "film"));
+        let threshold = world.cfg.lines.away_complete_ms;
+        let ease = world.cfg.lines.complete_ease;
+
+        world.set_locked(true);
+        world.advance(threshold / 2);
+        world.set_locked(false);
+        world.advance(1_000);
+        world.set_locked(true);
+        world.advance(threshold / 2);
+        let before_short = world.events.len();
+        let silt_short = fold(&world.events, &world.cfg.rates).body.silt;
+        world.complete_spoken();
+        assert_eq!(world.events.len(), before_short);
+        assert_eq!(fold(&world.events, &world.cfg.rates).body.silt, silt_short);
+        assert!(world.spoken.is_some());
+        assert!(world.events.iter().all(|ev| {
+            !matches!(
+                ev.kind,
+                EventKind::Eased { .. } | EventKind::Drank { .. } | EventKind::Voided { .. }
+            )
+        }));
+
+        world.set_locked(false);
+        world.advance(1_000);
+        world.set_locked(true);
+        world.advance(threshold);
+        let silt = fold(&world.events, &world.cfg.rates).body.silt;
+        assert!(silt > ease);
+        let from = world.events.len();
+        world.complete_spoken();
+        let eased: Vec<_> = world.events[from..]
+            .iter()
+            .filter_map(|ev| match &ev.kind {
+                EventKind::Eased { channel, amount } => Some((*channel, *amount)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(eased, vec![(recoup_core::Channel::Silt, ease)]);
+        assert!(world.events[from..]
+            .iter()
+            .all(|ev| { !matches!(ev.kind, EventKind::Drank { .. } | EventKind::Voided { .. }) }));
+        assert_eq!(fold(&world.events, &world.cfg.rates).body.silt, silt - ease);
         let _ = fs::remove_dir_all(&dir);
     }
 }

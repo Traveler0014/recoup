@@ -1,13 +1,20 @@
-//! 触发器只提交开口。做功和写事件由外面的宿主完成。
+//! 五个插件按注册顺序链式遍历。做功和写事件由外面的宿主完成。
 
-use recoup_core::{Body, Lines, Presence, Rates, RepairChannel, Work};
+mod away;
+mod chain;
+mod plugin;
+
+use recoup_core::{Body, Channel, Event, Lines, Presence, Rates, RepairChannel, Work};
+
+pub use away::longest_away_ms;
 
 pub const FILM: &str = "film";
 pub const CRAMP: &str = "cramp";
-pub const SILT: &str = "silt";
+pub const POSTURE: &str = "posture";
 pub const STUCK: &str = "stuck";
-pub const FRESH: &str = "fresh";
-pub const PREPEE: &str = "prepee";
+pub const WATER: &str = "water";
+
+pub const ORDER: [&str; 5] = [FILM, CRAMP, POSTURE, STUCK, WATER];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -34,6 +41,163 @@ pub struct Request {
 pub struct PromptRecord {
     pub at_ms: i64,
     pub trigger: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EaseItem {
+    pub channel: Channel,
+    pub amount: i64,
+}
+
+/// 这一拍转交给下一家的那一份。宿主不解释里面有什么。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Effect {
+    pub ease: Vec<EaseItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// 这一拍由这家做完。带了开口且放行槽还空，这一句进槽。效果不往下送。
+    Handle {
+        opening: Option<Request>,
+        done: Vec<EaseItem>,
+        effect: Option<Effect>,
+    },
+    /// 不占放行槽。效果换成这家附上的那一份，没有就是空。
+    Pass { effect: Option<Effect> },
+    /// 先按自己处理占槽，再把效果交给下一家。链不停。
+    Both {
+        opening: Option<Request>,
+        done: Vec<EaseItem>,
+        effect: Option<Effect>,
+    },
+}
+
+impl Reply {
+    pub fn kind(&self) -> ReplyKind {
+        match self {
+            Reply::Handle { .. } => ReplyKind::Handle,
+            Reply::Pass { .. } => ReplyKind::Pass,
+            Reply::Both { .. } => ReplyKind::Both,
+        }
+    }
+
+    pub fn carried_opening(&self) -> bool {
+        match self {
+            Reply::Handle { opening, .. } | Reply::Both { opening, .. } => opening.is_some(),
+            Reply::Pass { .. } => false,
+        }
+    }
+
+    fn own_ease(&self) -> &[EaseItem] {
+        match self {
+            Reply::Handle { done, .. } | Reply::Both { done, .. } => done,
+            Reply::Pass { .. } => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyKind {
+    Handle,
+    Pass,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trace {
+    pub id: &'static str,
+    pub kind: ReplyKind,
+    pub carried_opening: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopAt {
+    Plugin(&'static str),
+    End,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WalkOut {
+    pub opening: Option<Request>,
+    pub stop: StopAt,
+    pub trace: Vec<Trace>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompleteOut {
+    pub works: Vec<Work>,
+    pub trace: Vec<Trace>,
+    pub stop: StopAt,
+    pub asked: bool,
+}
+
+impl CompleteOut {
+    fn not_asked() -> Self {
+        Self {
+            works: Vec::new(),
+            trace: Vec::new(),
+            stop: StopAt::End,
+            asked: false,
+        }
+    }
+}
+
+pub struct TickCtx<'a> {
+    pub body: &'a Body,
+    pub presence: &'a Presence,
+    pub session: &'a Session,
+    pub now_ms: i64,
+    pub prompts: &'a [PromptRecord],
+    pub rates: &'a Rates,
+    pub lines: &'a Lines,
+    pub upstream: Option<&'a Effect>,
+}
+
+pub struct CompleteCtx<'a> {
+    pub lines: &'a Lines,
+    pub upstream: Option<&'a Effect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    Sit,
+    Stand,
+}
+
+impl Seat {
+    pub fn flip(self) -> Self {
+        match self {
+            Seat::Sit => Seat::Stand,
+            Seat::Stand => Seat::Sit,
+        }
+    }
+}
+
+/// 事件里出现过进程起来，坐站记成坐着。只有锁屏、熄屏或空闲离开时保持原边。
+pub fn seat_after(events: &[Event], seat_before: Seat) -> Seat {
+    if events
+        .iter()
+        .any(|ev| matches!(ev.kind, recoup_core::EventKind::ProcessStarted))
+    {
+        Seat::Sit
+    } else {
+        seat_before
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettleLog {
+    pub at_ms: i64,
+    pub trigger: String,
+}
+
+/// 拒绝 settle。不写事件，不消除疲劳，不加时。日志留在事件列表外面。
+pub fn reject_settle(trigger: &str, at_ms: i64) -> SettleLog {
+    SettleLog {
+        at_ms,
+        trigger: trigger.to_string(),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,47 +292,119 @@ pub fn edge_clear(session: &Session, body: &Body, lines: &Lines) -> bool {
         .is_some_and(|s| s.channels.iter().all(|ch| below_clear(body, *ch, lines)))
 }
 
-pub fn poll(
+pub fn enabled_ids(lines: &Lines) -> Vec<&'static str> {
+    let mut ids = Vec::new();
+    if lines.film_on {
+        ids.push(FILM);
+    }
+    if lines.cramp_on {
+        ids.push(CRAMP);
+    }
+    if lines.posture_on {
+        ids.push(POSTURE);
+    }
+    if lines.stuck_on {
+        ids.push(STUCK);
+    }
+    if lines.water_on {
+        ids.push(WATER);
+    }
+    ids
+}
+
+pub fn walk(
     body: &Body,
     presence: &Presence,
+    session: &Session,
     now_ms: i64,
     prompts: &[PromptRecord],
     rates: &Rates,
     lines: &Lines,
-    surface_open: bool,
-) -> Option<Request> {
-    // 人不在机器前时不放行。冷却从真正说出口才开始，回来之后仍过线还可以再说。
-    if !presence.present() {
-        return None;
+) -> WalkOut {
+    let ids = enabled_ids(lines);
+    walk_with(&ids, |id, upstream| {
+        let own: Vec<PromptRecord> = prompts
+            .iter()
+            .filter(|p| p.trigger == id)
+            .cloned()
+            .collect();
+        plugin::on_tick(
+            id,
+            &TickCtx {
+                body,
+                presence,
+                session,
+                now_ms,
+                prompts: &own,
+                rates,
+                lines,
+                upstream,
+            },
+        )
+    })
+}
+
+/// 按给定返回走一遍。测试用它锁宿主，不经过五个插件自己的判断。
+pub fn walk_with(
+    ids: &[&'static str],
+    step: impl FnMut(&'static str, Option<&Effect>) -> Reply,
+) -> WalkOut {
+    chain::drive(ids, step)
+}
+
+pub fn complete(
+    events: &[Event],
+    prompt: Option<&PromptRecord>,
+    now_ms: i64,
+    rates: &Rates,
+    lines: &Lines,
+) -> CompleteOut {
+    let Some(prompt) = prompt else {
+        return CompleteOut::not_asked();
+    };
+    let longest = longest_away_ms(events, prompt.at_ms, now_ms, rates.heartbeat_gap_ms);
+    if longest < lines.away_complete_ms {
+        return CompleteOut::not_asked();
     }
-    let mut reqs = Vec::new();
-    if lines.film_on {
-        reqs.push(film(body, now_ms, prompts, rates, lines));
+    complete_chain(&prompt.trigger, lines, |id, upstream| {
+        plugin::on_complete(id, &CompleteCtx { lines, upstream })
+    })
+}
+
+/// 离席已经达标之后，从写出这句的那一家问到后面的启用插件。
+pub fn complete_chain(
+    prompt_id: &str,
+    lines: &Lines,
+    mut step: impl FnMut(&'static str, Option<&Effect>) -> Reply,
+) -> CompleteOut {
+    let ids = queue_from(prompt_id, lines);
+    let mut works = Vec::new();
+    let walked = chain::drive(&ids, |id, upstream| {
+        let reply = step(id, upstream);
+        works.extend(reply.own_ease().iter().copied().map(|item| Work::Ease {
+            channel: item.channel,
+            amount: item.amount,
+        }));
+        reply
+    });
+    CompleteOut {
+        works,
+        trace: walked.trace,
+        stop: walked.stop,
+        asked: true,
     }
-    if lines.cramp_on {
-        reqs.push(cramp(body, now_ms, prompts, rates, lines));
-    }
-    if lines.silt_on {
-        reqs.push(silt(body, now_ms, prompts, rates, lines));
-    }
-    if lines.stuck_on {
-        reqs.push(stuck(body, now_ms, prompts, rates, lines));
-    }
-    if lines.fresh_on {
-        reqs.push(fresh(body, now_ms, prompts, lines));
-    }
-    if lines.prepee_on {
-        reqs.push(prepee(body, now_ms, prompts, rates, lines));
-    }
-    let mut reqs: Vec<Request> = reqs.into_iter().flatten().collect();
-    if surface_open {
-        reqs.retain(|r| r.id == FRESH || r.id == PREPEE);
-    }
-    if presence.fullscreen {
-        reqs.retain(|r| r.fullscreen == OnFullscreen::Allow);
-    }
-    reqs.sort_by(|a, b| b.urgency.cmp(&a.urgency).then(rank(a.id).cmp(&rank(b.id))));
-    reqs.into_iter().next()
+}
+
+fn queue_from(prompt_id: &str, lines: &Lines) -> Vec<&'static str> {
+    let Some(start) = ORDER.iter().position(|id| *id == prompt_id) else {
+        return Vec::new();
+    };
+    let enabled = enabled_ids(lines);
+    ORDER[start..]
+        .iter()
+        .copied()
+        .filter(|id| enabled.iter().any(|on| on == id))
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,15 +413,18 @@ pub enum Choice {
     Dismiss,
     Sip,
     Cup,
+    Void,
 }
 
 pub struct Accepted {
     pub works: Vec<Work>,
     pub session: Session,
+    pub seat: Seat,
 }
 
 pub fn accept(
     mut session: Session,
+    mut seat: Seat,
     id: &str,
     choice: Choice,
     now_ms: i64,
@@ -195,6 +434,7 @@ pub fn accept(
         return Accepted {
             works: Vec::new(),
             session,
+            seat,
         };
     }
     let mut works = Vec::new();
@@ -221,6 +461,13 @@ pub fn accept(
             session.film_solo_since = None;
             session.clear_input_since = None;
         }
+        (POSTURE, Choice::Ok) => {
+            works.push(Work::Ease {
+                channel: Channel::Silt,
+                amount: lines.posture_ease,
+            });
+            seat = seat.flip();
+        }
         (STUCK, Choice::Ok) => {
             works.push(Work::Repair {
                 channel: RepairChannel::Stuck,
@@ -231,16 +478,20 @@ pub fn accept(
             });
             session.clear_input_since = None;
         }
-        (FRESH, Choice::Sip) => works.push(Work::Drink {
+        (WATER, Choice::Sip) => works.push(Work::Drink {
             micro_ml: lines.sip_micro_ml,
         }),
-        (FRESH, Choice::Cup) | (FRESH, Choice::Ok) => works.push(Work::Drink {
+        (WATER, Choice::Cup) => works.push(Work::Drink {
             micro_ml: lines.cup_micro_ml,
         }),
-        (PREPEE, Choice::Ok) => works.push(Work::Void),
+        (WATER, Choice::Void) => works.push(Work::Void),
         _ => {}
     }
-    Accepted { works, session }
+    Accepted {
+        works,
+        session,
+        seat,
+    }
 }
 
 pub fn tray(action: Choice, lines: &Lines) -> Option<Work> {
@@ -251,177 +502,8 @@ pub fn tray(action: Choice, lines: &Lines) -> Option<Work> {
         Choice::Cup => Some(Work::Drink {
             micro_ml: lines.cup_micro_ml,
         }),
-        Choice::Ok => Some(Work::Void),
-        Choice::Dismiss => None,
-    }
-}
-
-fn film(
-    body: &Body,
-    now: i64,
-    prompts: &[PromptRecord],
-    rates: &Rates,
-    lines: &Lines,
-) -> Option<Request> {
-    let urgency = high(body.film, lines.film_line, rates.film_cap);
-    speak(
-        FILM,
-        urgency,
-        lines.film_cooldown_ms,
-        now,
-        prompts,
-        Kind::Whisper,
-        OnFullscreen::Allow,
-        "视网膜快烧屏了，移开视线眨一分钟刷新",
-    )
-}
-
-fn cramp(
-    body: &Body,
-    now: i64,
-    prompts: &[PromptRecord],
-    rates: &Rates,
-    lines: &Lines,
-) -> Option<Request> {
-    let urgency = high(body.cramp, lines.cramp_line, rates.cramp_cap);
-    let text = if body.silt >= lines.silt_line {
-        "对焦环卡死了，人也坐坨了，离座晃两分钟，看远把两样一块儿松开。"
-    } else {
-        "对焦环卡死在近处了，看远处几分钟拧松上点润滑"
-    };
-    speak(
-        CRAMP,
-        urgency,
-        lines.cramp_cooldown_ms,
-        now,
-        prompts,
-        Kind::Settle,
-        OnFullscreen::Hold,
-        text,
-    )
-}
-
-fn silt(
-    body: &Body,
-    now: i64,
-    prompts: &[PromptRecord],
-    rates: &Rates,
-    lines: &Lines,
-) -> Option<Request> {
-    speak(
-        SILT,
-        high(body.silt, lines.silt_line, rates.silt_cap),
-        lines.silt_cooldown_ms,
-        now,
-        prompts,
-        Kind::Whisper,
-        OnFullscreen::Allow,
-        "人像外卖面一样坐坨了，坐着闭眼拌不开，起来走两步抖散",
-    )
-}
-
-fn stuck(
-    body: &Body,
-    now: i64,
-    prompts: &[PromptRecord],
-    rates: &Rates,
-    lines: &Lines,
-) -> Option<Request> {
-    speak(
-        STUCK,
-        high(body.stuck, lines.stuck_line, rates.stuck_cap),
-        lines.stuck_cooldown_ms,
-        now,
-        prompts,
-        Kind::Settle,
-        OnFullscreen::Hold,
-        "脑子后台挂满了，离开屏幕划掉几个",
-    )
-}
-
-fn fresh(body: &Body, now: i64, prompts: &[PromptRecord], lines: &Lines) -> Option<Request> {
-    let urgency = if body.fresh < lines.fresh_line {
-        ((lines.fresh_line - body.fresh) as i128 * 1_000_000 / lines.fresh_line as i128) as i64
-    } else {
-        0
-    };
-    speak(
-        FRESH,
-        urgency,
-        lines.fresh_cooldown_ms,
-        now,
-        prompts,
-        Kind::Whisper,
-        OnFullscreen::Allow,
-        "壶里白水见底了，续一口，或者续一杯",
-    )
-}
-
-fn prepee(
-    body: &Body,
-    now: i64,
-    prompts: &[PromptRecord],
-    rates: &Rates,
-    lines: &Lines,
-) -> Option<Request> {
-    speak(
-        PREPEE,
-        high(body.prepee, lines.prepee_line, rates.prepee_cap),
-        lines.prepee_cooldown_ms,
-        now,
-        prompts,
-        Kind::Whisper,
-        OnFullscreen::Allow,
-        "泡好的茶攒够一壶了，一次倒掉",
-    )
-}
-
-fn speak(
-    id: &'static str,
-    urgency: i64,
-    cooldown_ms: i64,
-    now: i64,
-    prompts: &[PromptRecord],
-    kind: Kind,
-    fullscreen: OnFullscreen,
-    text: &str,
-) -> Option<Request> {
-    if urgency <= 0 || cooling(id, now, cooldown_ms, prompts) {
-        return None;
-    }
-    Some(Request {
-        id,
-        urgency,
-        kind,
-        text: text.to_string(),
-        fullscreen,
-    })
-}
-
-fn cooling(id: &str, now: i64, cooldown_ms: i64, prompts: &[PromptRecord]) -> bool {
-    prompts
-        .iter()
-        .rev()
-        .find(|p| p.trigger == id)
-        .is_some_and(|p| now.saturating_sub(p.at_ms) < cooldown_ms)
-}
-
-fn high(value: i64, line: i64, cap: i64) -> i64 {
-    if value <= line || cap <= line {
-        0
-    } else {
-        ((value - line) as i128 * 1_000_000 / (cap - line) as i128) as i64
-    }
-}
-
-fn rank(id: &str) -> u8 {
-    match id {
-        PREPEE => 0,
-        FRESH => 1,
-        SILT => 2,
-        STUCK => 3,
-        CRAMP => 4,
-        _ => 5,
+        Choice::Void => Some(Work::Void),
+        Choice::Ok | Choice::Dismiss => None,
     }
 }
 

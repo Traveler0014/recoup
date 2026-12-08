@@ -53,20 +53,26 @@ pub struct Lines {
     pub prepee_line: i64,
     pub film_cooldown_ms: i64,
     pub cramp_cooldown_ms: i64,
+    /// 姿势插件的冷却。沿用坐坨了原来的这段，没有另起键。
     pub silt_cooldown_ms: i64,
     pub stuck_cooldown_ms: i64,
-    pub fresh_cooldown_ms: i64,
-    pub prepee_cooldown_ms: i64,
+    /// 水循环一段冷却。占位字段，默认数与原来白水、茶的冷却相同。不进 TOML。
+    pub water_cooldown_ms: i64,
     pub sip_micro_ml: i64,
     pub cup_micro_ml: i64,
     pub film_repair_limit_ms: i64,
     pub dismiss_window_ms: i64,
     pub film_on: bool,
     pub cramp_on: bool,
-    pub silt_on: bool,
+    pub posture_on: bool,
     pub stuck_on: bool,
-    pub fresh_on: bool,
-    pub prepee_on: bool,
+    pub water_on: bool,
+    /// 点切换时坐坨了下降的毫点。占位，键路径未定。
+    pub posture_ease: i64,
+    /// 离席达标后点完成，坐坨了再降的毫点。其余通道未点名。
+    pub complete_ease: i64,
+    /// 点完成认的最长连续离席，单位毫秒。占位，键路径未定。
+    pub away_complete_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,18 +136,19 @@ impl Config {
                 cramp_cooldown_ms: 10 * 60_000,
                 silt_cooldown_ms: 10 * 60_000,
                 stuck_cooldown_ms: 10 * 60_000,
-                fresh_cooldown_ms: 10 * 60_000,
-                prepee_cooldown_ms: 10 * 60_000,
+                water_cooldown_ms: 10 * 60_000,
                 sip_micro_ml: 40 * MILLI,
                 cup_micro_ml: 200 * MILLI,
                 film_repair_limit_ms: 60_000,
                 dismiss_window_ms: 12_000,
                 film_on: true,
                 cramp_on: true,
-                silt_on: true,
+                posture_on: true,
                 stuck_on: true,
-                fresh_on: true,
-                prepee_on: true,
+                water_on: true,
+                posture_ease: 10 * MILLI,
+                complete_ease: 10 * MILLI,
+                away_complete_ms: 60_000,
             },
         }
     }

@@ -28,6 +28,7 @@ pub enum Reason {
     Drink,
     Void,
     WaterReset,
+    Ease,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -154,6 +154,7 @@ fn dispatch(world: &mut World, method: &str, path: &str, body: &str) -> serde_js
                 v.get("action").and_then(|x| x.as_str()).unwrap_or(""),
             ));
         }
+        "/api/complete" => world.complete_spoken(),
         _ => {}
     }
     world.state()
@@ -164,7 +165,8 @@ fn choice(raw: &str) -> Choice {
         "dismiss" => Choice::Dismiss,
         "sip" => Choice::Sip,
         "cup" => Choice::Cup,
-        "void" | "ok" => Choice::Ok,
+        "void" => Choice::Void,
+        "ok" => Choice::Ok,
         _ => Choice::Dismiss,
     }
 }
