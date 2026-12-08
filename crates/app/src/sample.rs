@@ -1,7 +1,7 @@
 //! 这台 Windows 上的事实：空闲多久、是否锁屏、显示器是否亮着、前台是否全屏。
 //! 只采样，不决定人在不在。判定仍由 core 的 `presence_from` 做。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub struct Fact {
     pub idle_ms: i64,
@@ -17,6 +17,9 @@ static LOCKED: AtomicBool = AtomicBool::new(false);
 static LOCK_NOTIFIED: AtomicBool = AtomicBool::new(false);
 static SCREEN_ON: AtomicBool = AtomicBool::new(true);
 static SCREEN_KNOWN: AtomicBool = AtomicBool::new(false);
+/// 壳自己的点击写进系统最后输入之后，记下那个 tick。0 且未记下表示还没有。
+static OWN_CLICK_TICK: AtomicU32 = AtomicU32::new(0);
+static OWN_CLICK_NOTED: AtomicBool = AtomicBool::new(false);
 
 pub fn start() {
     std::thread::spawn(|| {
@@ -143,8 +146,23 @@ fn display_on(lparam: windows::Win32::Foundation::LPARAM) -> Option<bool> {
     }
 }
 
-fn idle_ms() -> i64 {
-    use windows::Win32::System::SystemInformation::GetTickCount;
+/// 按钮已经点下去。这一下不算回到工作。
+pub fn note_own_click() {
+    if let Some(tick) = last_input_tick() {
+        OWN_CLICK_TICK.store(tick, Ordering::Relaxed);
+        OWN_CLICK_NOTED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// 系统最近一次输入仍是刚才那个点击。
+pub fn own_click_is_latest() -> bool {
+    if !OWN_CLICK_NOTED.load(Ordering::Relaxed) {
+        return false;
+    }
+    last_input_tick() == Some(OWN_CLICK_TICK.load(Ordering::Relaxed))
+}
+
+fn last_input_tick() -> Option<u32> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     unsafe {
         let mut info = LASTINPUTINFO {
@@ -152,10 +170,18 @@ fn idle_ms() -> i64 {
             dwTime: 0,
         };
         if !GetLastInputInfo(&mut info).as_bool() {
-            return 0;
+            return None;
         }
-        GetTickCount().wrapping_sub(info.dwTime) as i64
+        Some(info.dwTime)
     }
+}
+
+fn idle_ms() -> i64 {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    let Some(tick) = last_input_tick() else {
+        return 0;
+    };
+    unsafe { GetTickCount().wrapping_sub(tick) as i64 }
 }
 
 struct SessionQuery {

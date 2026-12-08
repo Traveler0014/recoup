@@ -1,5 +1,8 @@
 //! 未压缩 24 位 BMP。休息缺省用包里的这一张，离线就能铺满屏幕。
 
+/// 再大的图不铺。避免把头里的宽高直接交给 StretchDIBits。
+const MAX_DIM: i32 = 16_384;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bmp {
     pub width: i32,
@@ -27,9 +30,17 @@ pub fn decode_bmp(data: &[u8]) -> Result<Bmp, String> {
         return Err("只收未压缩的 24 位 BMP".into());
     }
     let bottom_up = height_raw > 0;
-    let height = height_raw.unsigned_abs() as usize;
-    let stride = (width as usize * 3 + 3) & !3;
-    let need = stride * height;
+    let height_u = height_raw.unsigned_abs();
+    if width > MAX_DIM || height_u > MAX_DIM as u32 {
+        return Err("BMP 太大".into());
+    }
+    let height = height_u as usize;
+    let stride = (width as usize)
+        .checked_mul(3)
+        .and_then(|n| n.checked_add(3))
+        .map(|n| n & !3)
+        .ok_or("BMP 太大")?;
+    let need = stride.checked_mul(height).ok_or("BMP 太大")?;
     if offset.checked_add(need).is_none_or(|end| end > data.len()) {
         return Err("BMP 像素不够".into());
     }
@@ -90,5 +101,19 @@ mod tests {
     #[test]
     fn rejects_png() {
         assert!(decode_bmp(b"\x89PNG").is_err());
+    }
+
+    #[test]
+    fn huge_header_is_rejected() {
+        let mut data = vec![0u8; 54];
+        data[0] = b'B';
+        data[1] = b'M';
+        data[10..14].copy_from_slice(&54u32.to_le_bytes());
+        data[14..18].copy_from_slice(&40u32.to_le_bytes());
+        data[18..22].copy_from_slice(&i32::MAX.to_le_bytes());
+        data[22..26].copy_from_slice(&i32::MAX.to_le_bytes());
+        data[26..28].copy_from_slice(&1u16.to_le_bytes());
+        data[28..30].copy_from_slice(&24u16.to_le_bytes());
+        assert!(decode_bmp(&data).is_err());
     }
 }

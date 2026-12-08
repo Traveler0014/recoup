@@ -202,8 +202,31 @@ impl Host {
             return;
         };
         self.notify = None;
-        self.apply_choice(&id, choice);
+        let opened_solo_film = self.apply_choice(&id, choice);
+        if opened_solo_film && self.idle_ms < self.cfg.rates.input_window_ms {
+            // 点「接受」会刷新系统的最后输入。这一下是在应通知，不是回到工作。
+            self.idle_ms = self.cfg.rates.input_window_ms;
+        }
         self.settle();
+    }
+
+    /// 壳自己的点击仍是系统里最近的一次输入时，空闲至少算满一个输入窗。
+    /// 之后真有新的键鼠，再按采样值来。
+    pub fn observe_sample(
+        &mut self,
+        now_ms: i64,
+        real_idle_ms: i64,
+        screen_on: bool,
+        locked: bool,
+        fullscreen: bool,
+        own_click_is_latest: bool,
+    ) {
+        let idle = idle_ignoring_own_click(
+            real_idle_ms,
+            own_click_is_latest,
+            self.cfg.rates.input_window_ms,
+        );
+        self.observe(now_ms, idle, screen_on, locked, fullscreen);
     }
 
     /// 人在机器前才把这句算说出口。离开时不写 `Prompted`，等回到再试。
@@ -289,7 +312,8 @@ impl Host {
         self.session = m.session;
     }
 
-    fn apply_choice(&mut self, id: &str, choice: Choice) {
+    /// 打开了单独的烧屏修复（没有休息表面）时返回真。
+    fn apply_choice(&mut self, id: &str, choice: Choice) -> bool {
         let got = accept(
             self.session.clone(),
             self.seat,
@@ -303,11 +327,21 @@ impl Host {
             .iter()
             .any(|work| matches!(work, Work::Repair { .. }));
         if repair && !self.bits().present() {
-            return;
+            return false;
         }
+        let opened_solo_film = got.works.iter().any(|work| {
+            matches!(
+                work,
+                Work::Repair {
+                    channel: recoup_core::RepairChannel::Film,
+                    on: true
+                }
+            )
+        }) && got.session.surface.is_none();
         self.session = got.session;
         self.seat = got.seat;
         self.apply_works(got.works);
+        opened_solo_film
     }
 
     fn apply_works(&mut self, works: Vec<Work>) {
@@ -379,6 +413,19 @@ impl Host {
         if from < self.events.len() {
             remember_clock(&self.data_dir, self.now);
         }
+    }
+}
+
+pub fn idle_ignoring_own_click(
+    real_idle_ms: i64,
+    own_click_is_latest: bool,
+    input_window_ms: i64,
+) -> i64 {
+    let real_idle_ms = real_idle_ms.max(0);
+    if own_click_is_latest {
+        real_idle_ms.max(input_window_ms)
+    } else {
+        real_idle_ms
     }
 }
 
@@ -541,6 +588,41 @@ mod tests {
         host.observe(host.now() + 1_000, 0, true, true, false);
         assert!(host.rest().is_none());
         assert!(host.session().surface.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn film_accept_survives_the_click_and_real_input_still_ends_it() {
+        let (dir, mut host) = host();
+        let cfg = recoup_core::Config::builtin();
+        let mut body = recoup_core::Body::new(&cfg.rates);
+        body.film = cfg.lines.film_line + 1;
+        host.show_opening(crate::cue::opening_of(body));
+        host.choose(Choice::Ok);
+        assert!(fold(host.events(), &host.cfg.rates).body.repair_film);
+        host.observe_sample(host.now() + 1_000, 0, true, false, false, true);
+        assert!(fold(host.events(), &host.cfg.rates).body.repair_film);
+        host.observe_sample(host.now() + 1_000, 0, true, false, false, false);
+        assert!(!fold(host.events(), &host.cfg.rates).body.repair_film);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn own_click_does_not_shrink_a_real_idle() {
+        assert_eq!(idle_ignoring_own_click(0, true, 20_000), 20_000);
+        assert_eq!(idle_ignoring_own_click(25_000, true, 20_000), 25_000);
+        assert_eq!(idle_ignoring_own_click(0, false, 20_000), 0);
+    }
+
+    #[test]
+    fn water_notify_stays_while_rest_is_up() {
+        let (dir, mut host) = host();
+        host.show_opening(crate::cue::exercise_request(Exercise::Rest));
+        host.show_opening(crate::cue::exercise_request(Exercise::Water));
+        assert!(host.rest().is_some());
+        let notify = host.notify().unwrap();
+        assert_eq!(notify.id, "water");
+        assert_eq!(notify.text, "壶里白水见底了，续一口，或者续一杯");
         let _ = fs::remove_dir_all(&dir);
     }
 }

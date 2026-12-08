@@ -32,8 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::bmp::Bmp;
 use crate::cue::{
-    browser_args, browser_candidates, choice_label, exercise_request, prepare_rest, Args,
-    PreparedRest, RestMode,
+    browser_args, browser_candidates, choice_label, exercise_request, prepare_rest,
+    profile_stop_marker, topmost_lift_order, Args, PreparedRest, RestMode, TopLayer,
 };
 use crate::host::Host;
 use crate::sample;
@@ -62,6 +62,11 @@ static DRAW: Mutex<Draw> = Mutex::new(Draw {
     image: true,
 });
 
+struct RestBrowser {
+    child: Child,
+    profile: PathBuf,
+}
+
 struct Shell {
     host: Host,
     args: Args,
@@ -70,7 +75,7 @@ struct Shell {
     base_ms: i64,
     notify: Option<isize>,
     rest: Option<isize>,
-    browser: Option<Child>,
+    browser: Option<RestBrowser>,
     buttons: Vec<(u32, Choice)>,
     rest_id: Option<String>,
     data_dir: PathBuf,
@@ -254,12 +259,13 @@ fn on_tick() {
         }
         let fact = sample::poll();
         let elapsed = shell.started.elapsed().as_millis() as i64;
-        shell.host.observe(
+        shell.host.observe_sample(
             shell.base_ms.saturating_add(elapsed),
             fact.idle_ms,
             fact.screen_on,
             fact.locked,
             fact.fullscreen,
+            sample::own_click_is_latest(),
         );
     });
     sync();
@@ -272,6 +278,7 @@ enum AfterClick {
 }
 
 fn on_command(id: u32) {
+    sample::note_own_click();
     let after = with_shell(|shell| {
         if id == ID_END {
             return if shell.exercise {
@@ -394,7 +401,11 @@ fn sync_rest() {
 
 fn raise() {
     unsafe {
-        for raw in [NOTIFY.load(Ordering::SeqCst), REST.load(Ordering::SeqCst)] {
+        for layer in topmost_lift_order() {
+            let raw = match layer {
+                TopLayer::Rest => REST.load(Ordering::SeqCst),
+                TopLayer::Notify => NOTIFY.load(Ordering::SeqCst),
+            };
             if raw != 0 {
                 let _ = SetWindowPos(
                     HWND(raw as *mut core::ffi::c_void),
@@ -495,13 +506,36 @@ fn spawn_page(url: &str) -> bool {
     let Some(browser) = find_browser() else {
         return false;
     };
-    match Command::new(&browser).args(browser_args(url)).spawn() {
+    let Some(dir) = with_shell(|shell| shell.data_dir.clone()) else {
+        return false;
+    };
+    let profile = dir.join(format!(
+        "rest-profile-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    if std::fs::create_dir_all(&profile).is_err() {
+        return false;
+    }
+    match Command::new(&browser)
+        .args(browser_args(url, &profile))
+        .spawn()
+    {
         Ok(child) => {
-            with_shell(|shell| shell.browser = Some(child));
+            with_shell(|shell| {
+                shell.browser = Some(RestBrowser {
+                    child,
+                    profile: profile.clone(),
+                });
+            });
             true
         }
         Err(err) => {
             eprintln!("打不开浏览器：{err}");
+            let _ = std::fs::remove_dir_all(&profile);
             false
         }
     }
@@ -599,13 +633,22 @@ fn hide_rest() {
     }
 }
 
-fn stop_browser(child: &mut Child) {
-    let pid = child.id();
-    let _ = child.kill();
-    let _ = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
+fn stop_browser(browser: &mut RestBrowser) {
+    let _ = browser.child.kill();
+    let _ = browser.child.wait();
+    // 只结束命令行里带这块配置目录的进程。不按 PID 树杀，免得拆掉用户自己的窗口。
+    stop_private_profile(&browser.profile);
+    let _ = std::fs::remove_dir_all(&browser.profile);
+}
+
+fn stop_private_profile(profile: &PathBuf) {
+    let marker = profile_stop_marker(profile).replace('\'', "''");
+    let script = format!(
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{marker}') }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+    );
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output();
-    let _ = child.wait();
 }
 
 unsafe fn paint_notify(hwnd: HWND) {

@@ -188,14 +188,34 @@ pub fn browser_candidates() -> &'static [&'static str] {
     ]
 }
 
-pub fn browser_args(url: &str) -> Vec<String> {
+/// 独立配置目录，避免接到用户已经开着的 Edge / Chrome 上。
+pub fn browser_args(url: &str, profile: &Path) -> Vec<String> {
     vec![
+        profile_stop_marker(profile),
         format!("--app={url}"),
         "--start-fullscreen".into(),
         "--new-window".into(),
         "--no-first-run".into(),
+        "--disable-sync".into(),
         "--disable-extensions".into(),
+        "--no-default-browser-check".into(),
     ]
+}
+
+/// 结束休息时只匹配这条参数。命令行里没有它的进程不动。
+pub fn profile_stop_marker(profile: &Path) -> String {
+    format!("--user-data-dir={}", profile.display())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopLayer {
+    Rest,
+    Notify,
+}
+
+/// 后抬的盖在上面。通知必须在休息之后，句子才看得见。
+pub fn topmost_lift_order() -> [TopLayer; 2] {
+    [TopLayer::Rest, TopLayer::Notify]
 }
 
 pub fn file_url(path: &Path) -> String {
@@ -399,13 +419,28 @@ mod tests {
     }
 
     #[test]
-    fn browser_launches_a_fullscreen_app_window() {
-        let args = browser_args("https://example.com/rest");
-        assert_eq!(args[0], "--app=https://example.com/rest");
+    fn browser_uses_a_private_profile() {
+        let profile = Path::new(r"C:\Temp\recoup-rest-profile-1");
+        let args = browser_args("https://example.com/rest", profile);
+        assert_eq!(args[0], r"--user-data-dir=C:\Temp\recoup-rest-profile-1");
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--app=https://example.com/rest"));
         assert!(args.iter().any(|arg| arg == "--start-fullscreen"));
+        assert!(!args.iter().any(|arg| arg.contains("taskkill")));
+        assert_eq!(
+            profile_stop_marker(profile),
+            r"--user-data-dir=C:\Temp\recoup-rest-profile-1"
+        );
         assert!(browser_candidates()
             .iter()
             .any(|path| path.ends_with("msedge.exe")));
+    }
+
+    #[test]
+    fn notification_is_lifted_after_rest() {
+        let order = topmost_lift_order();
+        assert_eq!(order, [TopLayer::Rest, TopLayer::Notify]);
     }
 
     #[test]
