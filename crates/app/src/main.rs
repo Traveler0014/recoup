@@ -4,8 +4,11 @@ mod bmp;
 mod cue;
 mod fullscreen;
 mod host;
+mod layout;
 #[cfg(windows)]
 mod sample;
+#[cfg(windows)]
+mod webview;
 #[cfg(windows)]
 mod win;
 

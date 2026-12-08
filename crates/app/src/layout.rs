@@ -1,0 +1,411 @@
+//! 休息表面的铺法、进出和通知位置。
+//! 这里不算像素、不调用 Win32，裁切和居中的矩形可以在 Linux 上对。
+
+/// 一块屏的 `rcMonitor`，含任务栏。原点可以是负的。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Monitor {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// 按比例放大到盖住客户区，多出来的边裁掉。配了照片之后的缺省。
+    Crop,
+    /// 源整张，目标整块客户区，不保比例。
+    Stretch,
+    /// 整张可见。比窗口大时按比例缩进，比窗口小时不放大。
+    Center,
+    /// 按原像素尺寸重复，不先做一张全屏结果图。
+    Tile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Blit {
+    pub src: Rect,
+    pub dst: Rect,
+    /// 裁切、拉伸、居中各做一张客户区大小的结果图。平铺不做。
+    pub bakes_result: bool,
+}
+
+pub const NOTIFY_W: i32 = 480;
+pub const NOTIFY_H: i32 = 200;
+pub const NOTIFY_RIGHT: i32 = 24;
+pub const NOTIFY_BOTTOM: i32 = 72;
+
+pub const EDGE_PX: i32 = 8;
+pub const SENTENCE_BAND: i32 = 48;
+
+/// 居中留下的边。不是纯黑。
+pub const LETTERBOX_RGB: [u8; 3] = [0x17, 0x20, 0x28];
+/// 还没低于 `clear` 时的边缘。
+pub const EDGE_WAITING_RGB: [u8; 3] = [0x3A, 0x34, 0x2C];
+/// 这次打开的项都低于 `clear` 之后的边缘。上面不写名称，也不写数字。
+pub const EDGE_CLEAR_RGB: [u8; 3] = [0x6E, 0x8F, 0x78];
+
+pub const DEFAULT_MOTION_MS: u32 = 400;
+pub const MAX_MOTION_MS: u32 = 2_000;
+/// 定时器晚一拍仍算到点。超过这段再加这么多毫秒还没停，就拆窗口。
+pub const MOTION_LATE_MS: u32 = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionKind {
+    Fade,
+    Slide,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Frame {
+    pub alpha: u8,
+    pub dy: i32,
+    pub done: bool,
+    /// 超过配置的时长还停在动画里。调用方应立刻拆窗口。
+    pub overrun: bool,
+}
+
+pub fn place(fit: Fit, img_w: i32, img_h: i32, client_w: i32, client_h: i32) -> Blit {
+    let empty = Blit {
+        src: Rect { x: 0, y: 0, w: 0, h: 0 },
+        dst: Rect { x: 0, y: 0, w: 0, h: 0 },
+        bakes_result: false,
+    };
+    if img_w <= 0 || img_h <= 0 || client_w <= 0 || client_h <= 0 {
+        return empty;
+    }
+    let src_full = Rect { x: 0, y: 0, w: img_w, h: img_h };
+    let dst_full = Rect { x: 0, y: 0, w: client_w, h: client_h };
+    match fit {
+        Fit::Stretch => Blit {
+            src: src_full,
+            dst: dst_full,
+            bakes_result: true,
+        },
+        Fit::Crop => Blit {
+            src: crop_src(img_w, img_h, client_w, client_h),
+            dst: dst_full,
+            bakes_result: true,
+        },
+        Fit::Center => Blit {
+            src: src_full,
+            dst: center_dst(img_w, img_h, client_w, client_h),
+            bakes_result: true,
+        },
+        Fit::Tile => Blit {
+            src: src_full,
+            dst: src_full,
+            bakes_result: false,
+        },
+    }
+}
+
+fn crop_src(img_w: i32, img_h: i32, client_w: i32, client_h: i32) -> Rect {
+    let iw = img_w as i64;
+    let ih = img_h as i64;
+    let cw = client_w as i64;
+    let ch = client_h as i64;
+    if iw * ch >= ih * cw {
+        let src_w = ((ih * cw) / ch).clamp(1, iw) as i32;
+        Rect {
+            x: (img_w - src_w) / 2,
+            y: 0,
+            w: src_w,
+            h: img_h,
+        }
+    } else {
+        let src_h = ((iw * ch) / cw).clamp(1, ih) as i32;
+        Rect {
+            x: 0,
+            y: (img_h - src_h) / 2,
+            w: img_w,
+            h: src_h,
+        }
+    }
+}
+
+fn center_dst(img_w: i32, img_h: i32, client_w: i32, client_h: i32) -> Rect {
+    let (dw, dh) = if img_w <= client_w && img_h <= client_h {
+        (img_w, img_h)
+    } else {
+        let iw = img_w as i64;
+        let ih = img_h as i64;
+        let cw = client_w as i64;
+        let ch = client_h as i64;
+        if iw * ch >= ih * cw {
+            let dh = ((ih * cw) / iw).clamp(1, ch) as i32;
+            (client_w, dh)
+        } else {
+            let dw = ((iw * ch) / ih).clamp(1, cw) as i32;
+            (dw, client_h)
+        }
+    };
+    Rect {
+        x: (client_w - dw) / 2,
+        y: (client_h - dh) / 2,
+        w: dw,
+        h: dh,
+    }
+}
+
+/// 平铺的左上角。步长是原图像素，不按客户区放大。
+#[cfg(test)]
+pub fn tile_origins(img_w: i32, img_h: i32, client_w: i32, client_h: i32) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    if img_w <= 0 || img_h <= 0 || client_w <= 0 || client_h <= 0 {
+        return out;
+    }
+    let mut y = 0;
+    while y < client_h {
+        let mut x = 0;
+        while x < client_w {
+            out.push((x, y));
+            x += img_w;
+        }
+        y += img_h;
+    }
+    out
+}
+
+/// 一张 32 位结果图的字节数。平铺是 0。这是缓冲大小，不是工作集。
+#[cfg(test)]
+pub fn result_bytes(client_w: i32, client_h: i32, fit: Fit) -> usize {
+    if !place(fit, 1, 1, client_w, client_h).bakes_result {
+        return 0;
+    }
+    (client_w as usize)
+        .saturating_mul(client_h as usize)
+        .saturating_mul(4)
+}
+
+pub fn window_rect(mon: &Monitor) -> Rect {
+    Rect {
+        x: mon.x,
+        y: mon.y,
+        w: mon.w,
+        h: mon.h,
+    }
+}
+
+#[cfg(test)]
+pub fn cover_rects(monitors: &[Monitor]) -> Vec<Rect> {
+    monitors.iter().map(window_rect).collect()
+}
+
+pub fn notify_rect(mon: &Monitor) -> Rect {
+    let w = NOTIFY_W.min(mon.w.max(1));
+    let h = NOTIFY_H.min(mon.h.max(1));
+    let x = (mon.x + mon.w - w - NOTIFY_RIGHT).max(mon.x);
+    let y = (mon.y + mon.h - h - NOTIFY_BOTTOM).max(mon.y);
+    Rect { x, y, w, h }
+}
+
+/// 光标落在哪块屏。落在缝上时用第一块。
+pub fn monitor_index(x: i32, y: i32, monitors: &[Monitor]) -> usize {
+    monitors
+        .iter()
+        .position(|m| x >= m.x && y >= m.y && x < m.x.saturating_add(m.w) && y < m.y.saturating_add(m.h))
+        .unwrap_or(0)
+}
+
+pub fn frame(
+    kind: MotionKind,
+    entering: bool,
+    elapsed_ms: u32,
+    duration_ms: u32,
+    height: i32,
+) -> Frame {
+    let height = height.max(0);
+    let overrun = duration_ms > 0 && elapsed_ms > duration_ms.saturating_add(MOTION_LATE_MS);
+    let done = duration_ms == 0 || elapsed_ms >= duration_ms;
+    let elapsed = if duration_ms == 0 {
+        0
+    } else {
+        elapsed_ms.min(duration_ms)
+    };
+    let along = if duration_ms == 0 {
+        255
+    } else {
+        (255u32 * elapsed / duration_ms) as u8
+    };
+    let traveled = if duration_ms == 0 {
+        height
+    } else {
+        (i64::from(height) * i64::from(elapsed) / i64::from(duration_ms)) as i32
+    };
+    let (alpha, dy) = match (kind, entering) {
+        (MotionKind::Fade, true) => (along, 0),
+        (MotionKind::Fade, false) => (255 - along, 0),
+        (MotionKind::Slide, true) => (255, height - traveled),
+        (MotionKind::Slide, false) => (255, traveled),
+    };
+    Frame {
+        alpha,
+        dy,
+        done,
+        overrun,
+    }
+}
+
+/// 网页这条路失败时画什么。有图就用图，否则是短句和边缘。
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Painted {
+    Sentence,
+    Image,
+}
+
+#[cfg(test)]
+pub fn fallback_paint(has_image: bool) -> Painted {
+    if has_image {
+        Painted::Image
+    } else {
+        Painted::Sentence
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mon(x: i32, y: i32, w: i32, h: i32) -> Monitor {
+        Monitor { x, y, w, h }
+    }
+
+    #[test]
+    fn crop_on_a_wider_screen_cuts_the_top_and_bottom() {
+        let blit = place(Fit::Crop, 1920, 1080, 2560, 1080);
+        assert_eq!(blit.src, Rect { x: 0, y: 135, w: 1920, h: 810 });
+        assert_eq!(blit.dst, Rect { x: 0, y: 0, w: 2560, h: 1080 });
+        assert!(blit.bakes_result);
+    }
+
+    #[test]
+    fn crop_on_a_taller_screen_cuts_the_sides() {
+        let blit = place(Fit::Crop, 1920, 1080, 1920, 1200);
+        assert_eq!(blit.src, Rect { x: 96, y: 0, w: 1728, h: 1080 });
+        assert_eq!(blit.dst, Rect { x: 0, y: 0, w: 1920, h: 1200 });
+    }
+
+    #[test]
+    fn crop_still_enlarges_a_small_image_and_center_does_not() {
+        let crop = place(Fit::Crop, 100, 50, 200, 200);
+        assert_eq!(crop.src, Rect { x: 25, y: 0, w: 50, h: 50 });
+        assert_eq!(crop.dst.w, 200);
+        let center = place(Fit::Center, 100, 50, 200, 200);
+        assert_eq!(center.src, Rect { x: 0, y: 0, w: 100, h: 50 });
+        assert_eq!(center.dst, Rect { x: 50, y: 75, w: 100, h: 50 });
+    }
+
+    #[test]
+    fn stretch_ignores_aspect_and_center_letterboxes_a_wide_photo() {
+        let stretch = place(Fit::Stretch, 3840, 2160, 1920, 1200);
+        assert_eq!(stretch.src.w, 3840);
+        assert_eq!(stretch.dst, Rect { x: 0, y: 0, w: 1920, h: 1200 });
+        let center = place(Fit::Center, 3840, 2160, 1920, 1200);
+        assert_eq!(center.dst, Rect { x: 0, y: 60, w: 1920, h: 1080 });
+        assert_ne!(LETTERBOX_RGB, [0, 0, 0]);
+    }
+
+    #[test]
+    fn same_aspect_crop_uses_the_whole_image() {
+        let blit = place(Fit::Crop, 1920, 1080, 1920, 1080);
+        assert_eq!(blit.src, Rect { x: 0, y: 0, w: 1920, h: 1080 });
+        assert_eq!(blit.dst.w, 1920);
+    }
+
+    #[test]
+    fn tile_keeps_native_pixels_and_skips_the_fullscreen_buffer() {
+        let blit = place(Fit::Tile, 80, 48, 200, 100);
+        assert!(!blit.bakes_result);
+        assert_eq!(blit.dst, Rect { x: 0, y: 0, w: 80, h: 48 });
+        assert_eq!(
+            tile_origins(80, 48, 200, 90),
+            vec![(0, 0), (80, 0), (160, 0), (0, 48), (80, 48), (160, 48)]
+        );
+        assert_eq!(result_bytes(1920, 1080, Fit::Tile), 0);
+    }
+
+    #[test]
+    fn each_monitor_gets_its_own_result_not_one_spanned_bitmap() {
+        let one = result_bytes(1920, 1080, Fit::Crop);
+        assert_eq!(one, 8_294_400);
+        assert_eq!(one + one, 16_588_800);
+        assert_eq!(result_bytes(3840, 1080, Fit::Stretch), 16_588_800);
+        let monitors = [mon(0, 0, 1920, 1080), mon(1920, 0, 1920, 1080)];
+        let rects = cover_rects(&monitors);
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[0].w, 1920);
+        assert_eq!(rects[1].x, 1920);
+    }
+
+    #[test]
+    fn staggered_monitors_do_not_cover_the_empty_corner() {
+        let monitors = [mon(0, 0, 1920, 1080), mon(-1000, 200, 1280, 1024)];
+        let rects = cover_rects(&monitors);
+        assert_eq!(rects[1], Rect { x: -1000, y: 200, w: 1280, h: 1024 });
+        assert!(rects.iter().all(|r| r.w != 2920));
+    }
+
+    #[test]
+    fn notify_follows_the_cursor_monitor() {
+        let monitors = [mon(0, 0, 1920, 1080), mon(-1920, 0, 1920, 1080)];
+        let index = monitor_index(-100, 40, &monitors);
+        assert_eq!(index, 1);
+        assert_eq!(
+            notify_rect(&monitors[index]),
+            Rect { x: -504, y: 808, w: 480, h: 200 }
+        );
+        assert_ne!(notify_rect(&monitors[index]).x, notify_rect(&monitors[0]).x);
+    }
+
+    #[test]
+    fn fade_and_slide_share_one_clock_and_overrun_is_past_the_duration() {
+        let enter = frame(MotionKind::Fade, true, 0, 400, 1000);
+        assert_eq!(enter.alpha, 0);
+        assert!(!enter.done);
+        let mid = frame(MotionKind::Fade, true, 200, 400, 1000);
+        assert_eq!(mid.alpha, 127);
+        let end = frame(MotionKind::Fade, true, 400, 400, 1000);
+        assert_eq!(end.alpha, 255);
+        assert!(end.done);
+        assert!(!end.overrun);
+        let out = frame(MotionKind::Fade, false, 200, 400, 1000);
+        assert_eq!(out.alpha, 128);
+        let slide_in = frame(MotionKind::Slide, true, 0, 400, 1000);
+        assert_eq!(slide_in.dy, 1000);
+        assert_eq!(slide_in.alpha, 255);
+        let slide_mid = frame(MotionKind::Slide, true, 200, 400, 1000);
+        assert_eq!(slide_mid.dy, 500);
+        let slide_out = frame(MotionKind::Slide, false, 400, 400, 1000);
+        assert_eq!(slide_out.dy, 1000);
+        assert!(slide_out.done);
+        let late = frame(MotionKind::Fade, true, 401, 400, 1000);
+        assert!(late.done);
+        assert!(!late.overrun);
+        let stalled = frame(MotionKind::Fade, true, 400 + MOTION_LATE_MS + 1, 400, 1000);
+        assert!(stalled.overrun);
+    }
+
+    #[test]
+    fn edge_colors_differ_and_neither_is_black() {
+        assert_ne!(EDGE_WAITING_RGB, EDGE_CLEAR_RGB);
+        assert_ne!(EDGE_WAITING_RGB, [0, 0, 0]);
+        assert_ne!(EDGE_CLEAR_RGB, [0, 0, 0]);
+        assert!(EDGE_PX > 0 && SENTENCE_BAND > EDGE_PX);
+    }
+
+    #[test]
+    fn a_failed_page_with_an_image_paints_the_image() {
+        assert_eq!(fallback_paint(true), Painted::Image);
+        assert_eq!(fallback_paint(false), Painted::Sentence);
+    }
+}

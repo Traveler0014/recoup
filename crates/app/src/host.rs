@@ -150,6 +150,16 @@ impl Host {
         self.rest.as_ref()
     }
 
+    /// 这次打开的项都已经低于各自的 `clear`。边缘只表示这一位。
+    pub fn edge_is_clear(&self) -> bool {
+        let body = fold(&self.events, &self.cfg.rates).body;
+        recoup_triggers::edge_clear(&self.session, &body, &self.cfg.lines)
+    }
+
+    pub fn person_present(&self) -> bool {
+        self.bits().present()
+    }
+
     #[cfg(test)]
     pub fn session(&self) -> &Session {
         &self.session
